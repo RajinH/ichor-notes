@@ -59,6 +59,8 @@ priv struct State {
     priv focused: bool = false
     /// The time in the header, such as "14:05".
     priv clock: str = ""
+    /// The app's version, for the settings screen.
+    priv version: str = ""
     priv notice: str = ""
     priv save_error: bool = false
 }

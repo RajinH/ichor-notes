@@ -43,6 +43,7 @@ extern service NotesHost {
     fn end_focus() = "ichor_notes_end_focus"
     fn record() = "ichor_notes_record"
     fn captured(mut out: [u8]) -> u64 = "ichor_notes_captured"
+    fn version(mut out: [u8]) -> u64 = "ichor_notes_version"
     /// The day that `typed` means, as in the due date calendar. Nothing if it isn't one.
     fn read_day(typed: [u8], mut out: [u8]) -> u64 = "ichor_notes_read_day"
     /// What's typed after the "@" at the caret.
@@ -69,6 +70,12 @@ priv fn editor_text() -> str needs { NotesHost } {
 priv fn captured_keys() -> str needs { NotesHost } {
     let bytes: [u8; 64] = [0u8; 64]
     let n = NotesHost.captured(mut bytes[..])
+    if n > bytes.len() { "" } else { std.text.from_utf8_lossy(bytes[0..n]) }
+}
+
+priv fn app_version() -> str needs { NotesHost } {
+    let bytes: [u8; 32] = [0u8; 32]
+    let n = NotesHost.version(mut bytes[..])
     if n > bytes.len() { "" } else { std.text.from_utf8_lossy(bytes[0..n]) }
 }
 

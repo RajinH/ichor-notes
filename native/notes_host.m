@@ -2475,6 +2475,15 @@ void ichor_notes_record(void) {
     }
 }
 
+// The app's version, such as "0.2.0", from its Info.plist.
+uint64_t ichor_notes_version(uint8_t *out, size_t capacity) {
+    @autoreleasepool {
+        NSString *version = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
+        NSData *text = [version ?: @"" dataUsingEncoding:NSUTF8StringEncoding];
+        if (text.length > 0 && text.length <= capacity) memcpy(out, text.bytes, text.length);
+        return text.length;
+    }
+}
 uint64_t ichor_notes_captured(uint8_t *out, size_t capacity) {
     @autoreleasepool {
         NSData *text = [g_notes.captured ?: @"" dataUsingEncoding:NSUTF8StringEncoding];

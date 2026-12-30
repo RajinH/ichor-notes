@@ -30,7 +30,7 @@ Everything Ichor does, and where it keeps your notes.
 | Esc | Leave focus mode, or hide the window |
 | ⌘W | Hide the window |
 
-You can change any of these except Esc and ⌘W in **settings**. Press ⌘, and pick a command with the arrow keys, or type to search. Press Return, then the new keys. ⌘⌫ puts the standard keys back. The first two work in every app and the rest work in Ichor.
+You can change any of these except Esc and ⌘W in **settings**. Press ⌘, and pick a command with the arrow keys, or type to search. Press Return, then the new keys. ⌘⌫ puts the standard keys back. The version is at the bottom of the screen. The first two work in every app and the rest work in Ichor.
 
 ## Writing
 

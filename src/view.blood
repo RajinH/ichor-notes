@@ -180,9 +180,16 @@ priv fn draw_footer(s: State, mut v: ui.View<Msg>) {
                 on_frame(mut v, "cancel", "esc cancel", MUTED)
             } else if !s.hint.is_empty() { on_frame(mut v, "hint", s.hint, AMBER) }
             else {
-                on_frame(mut v, "keys", if narrow { "↩ change" } else { "enter change" }, MUTED)
+                let change = if narrow { "↩ change" } else { "enter change" }
+                let reset = if narrow { "⌘⌫ reset" } else { "cmd-del reset" }
+                let version = "v${s.version}"
+                on_frame(mut v, "keys", change, MUTED)
                 v.space()
-                on_frame(mut v, "reset", if narrow { "⌘⌫ reset" } else { "cmd-del reset" }, MUTED)
+                if !s.version.is_empty() && frame_width(change) + frame_width(version) + frame_width(reset) <= v.width() - 2.0 * FRAME_TEXT_X {
+                    on_frame(mut v, "version", version, MUTED)
+                    v.space()
+                }
+                on_frame(mut v, "reset", reset, MUTED)
             }
         } else if s.screen == .Goals { draw_goal_keys(s, mut v) }
         else if s.screen == .Search {

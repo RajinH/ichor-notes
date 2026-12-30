@@ -423,6 +423,7 @@ pub fn main() -> u8 {
         if NotesHost.attach(window.host_handle(), HEADER_H, FOOTER_H, HEADER_BUTTONS_W) == 0 { return 2 }
         defer NotesHost.detach()
         s.clock = clock_now()
+        s.version = app_version()
         bind_all(mut s)
         NotesHost.set_text(s.text)
         NotesHost.show()
