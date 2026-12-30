@@ -43,6 +43,7 @@ static NSAttributedStringKey const kQuote = @"IchorQuote";
 static const NSInteger kZoomMin = 80, kZoomMax = 160, kZoomStep = 10;
 static NSString *const kZoomSetting = @"Zoom";
 static NSString *const kNoteSizeSetting = @"NoteSize";
+static NSString *const kLastNoteSetting = @"LastNote";
 
 static uint64_t g_host;
 static NSInteger g_zoom = 100;
@@ -2475,21 +2476,23 @@ void ichor_notes_record(void) {
     }
 }
 
+static uint64_t copy_out(NSString *string, uint8_t *out, size_t capacity) {
+    NSData *text = [string ?: @"" dataUsingEncoding:NSUTF8StringEncoding];
+    if (text.length > 0 && text.length <= capacity) memcpy(out, text.bytes, text.length);
+    return text.length;
+}
+void ichor_notes_remember(const uint8_t *name, size_t length) {
+    @autoreleasepool { [NSUserDefaults.standardUserDefaults setObject:string_from(name, length) forKey:kLastNoteSetting]; }
+}
+uint64_t ichor_notes_remembered(uint8_t *out, size_t capacity) {
+    @autoreleasepool { return copy_out([NSUserDefaults.standardUserDefaults stringForKey:kLastNoteSetting], out, capacity); }
+}
 // The app's version, such as "0.2.0", from its Info.plist.
 uint64_t ichor_notes_version(uint8_t *out, size_t capacity) {
-    @autoreleasepool {
-        NSString *version = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
-        NSData *text = [version ?: @"" dataUsingEncoding:NSUTF8StringEncoding];
-        if (text.length > 0 && text.length <= capacity) memcpy(out, text.bytes, text.length);
-        return text.length;
-    }
+    @autoreleasepool { return copy_out([NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"], out, capacity); }
 }
 uint64_t ichor_notes_captured(uint8_t *out, size_t capacity) {
-    @autoreleasepool {
-        NSData *text = [g_notes.captured ?: @"" dataUsingEncoding:NSUTF8StringEncoding];
-        if (text.length > 0 && text.length <= capacity) memcpy(out, text.bytes, text.length);
-        return text.length;
-    }
+    @autoreleasepool { return copy_out(g_notes.captured, out, capacity); }
 }
 
 // Writes the date that `typed` means after "@", as in 2027-01-05.

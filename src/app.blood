@@ -168,8 +168,7 @@ priv fn trash(mut s: State, name: str, mut calls: Vec<HostCall>) {
     let left = matching(s).len()
     if s.picked >= left { s.picked = if left == 0 { 0 } else { left - 1 } }
     if name == s.current {
-        let today = s.today.clone()
-        open_note(mut s, today)
+        reopen(mut s, "")
         calls.push(.SetText)
     }
 }
@@ -210,9 +209,10 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>, mut calls: V
     }
     match move msg {
         .Show => {
-            let was_today = s.follow_today
+            // An empty page for yesterday becomes one for today.
+            let unused = s.current == s.today && note_index(s, s.current) is .None && is_blank(s.text)
             next_day(mut s)
-            if was_today && s.current != s.today && !s.save_error {
+            if unused && s.current != s.today {
                 let name = s.today.clone()
                 open_note(mut s, name)
                 calls.push(.SetText)
@@ -375,9 +375,11 @@ priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>)
     let hide = msg is .Hide || (msg is .Toggle && shown)
     let focus = msg is .Focus
     let calls: Vec<HostCall> = []
+    let before = s.current.clone()
     if show { update(mut s, .Show, mut cmds, mut calls) }
     update(mut s, move msg, mut cmds, mut calls)
     run_host_calls(mut s, calls)
+    if s.current != before { NotesHost.remember(s.current) }
     if focus {
         if NotesHost.focused() != 0 { NotesHost.end_focus() } else { NotesHost.start_focus() }
     } else if show { NotesHost.show() } else if hide { NotesHost.hide() }
@@ -405,6 +407,8 @@ pub fn main() -> u8 {
             return 2
         }
         defer Sqlite.close(s.db)
+        let last = last_note()
+        reopen(mut s, last)
         s.bindings = default_bindings()
         if live {
             // A live session can run beside the regular app, so it gets global keys of its own.

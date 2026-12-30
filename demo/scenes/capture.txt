@@ -1,5 +1,7 @@
 size 640 440
-say Opens on today's note
+key t cmd
+wait 0.4
+say ⌘T  a page for today
 record
 wait 0.8
 key delete

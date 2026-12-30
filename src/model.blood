@@ -29,8 +29,6 @@ priv struct State {
     /// The note in the editor. It joins `notes` once it has content to save.
     priv current: str = ""
     priv text: str = ""
-    /// The open note follows the calendar: showing the panel on a new day opens that day's note.
-    priv follow_today: bool = true
     priv today: str = ""
     priv screen: Screen = .Note
     priv query: str = ""
@@ -295,9 +293,16 @@ priv fn save_current(mut s: State) needs { Sqlite, std.sys.Clock } {
 /// Puts `name` in the editor. Call after the previous note is saved.
 priv fn open_note(mut s: State, name: str) {
     s.current = name.clone()
-    s.follow_today = name == s.today
     s.text = if note_index(s, name) is .Some(i) { s.notes[i].text.clone() }
-        else if s.follow_today { NEW_DAY.clone() } else { "" }
+        else if name == s.today { NEW_DAY.clone() } else { "" }
+}
+
+/// Goes back to the note called `last`, or the one edited last if that's gone. With no notes at
+/// all, it opens today's.
+priv fn reopen(mut s: State, last: str) {
+    let name = if note_index(s, last) is .Some(_) { last.clone() }
+        else if s.notes.is_empty() { s.today.clone() } else { s.notes[0].name.clone() }
+    open_note(mut s, name)
 }
 
 priv fn new_note_name(s: State) -> str needs { std.sys.Clock } {

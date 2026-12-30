@@ -1,4 +1,6 @@
 size 640 440
+key t cmd
+wait 0.4
 record
 say ⇧⌘G  goals and habits
 wait 0.6

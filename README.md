@@ -19,7 +19,7 @@
   <img src="docs/images/today.png" width="640" alt="A daily note with a checklist, due dates, tags, a quote and links">
 </p>
 
-Press ⌃⌥N in any app and today's note is there. Press it again and it's gone.
+Press ⌃⌥N in any app and your note is there, right where you left it. Press it again and it's gone.
 
 ## See it work
 

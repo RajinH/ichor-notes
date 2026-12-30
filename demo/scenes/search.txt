@@ -1,4 +1,6 @@
 size 640 440
+key t cmd
+wait 0.4
 record
 say ⇧⌘F  search every line of every note
 wait 0.8

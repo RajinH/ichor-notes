@@ -4,7 +4,7 @@ namespace ichor;
 priv const HEADER_H: f32 = 46.0
 priv const FOOTER_H: f32 = 34.0
 /// Width of the header's buttons. The rest of the header drags the window.
-priv const HEADER_BUTTONS_W: f32 = 142.0
+priv const HEADER_BUTTONS_W: f32 = 95.0
 
 /// Hotkey event ids, shared with the enum in notes_host.m.
 priv const CMD_TOGGLE: u32 = 1
@@ -43,6 +43,9 @@ extern service NotesHost {
     fn end_focus() = "ichor_notes_end_focus"
     fn record() = "ichor_notes_record"
     fn captured(mut out: [u8]) -> u64 = "ichor_notes_captured"
+    /// Keeps the open note's name for the next launch.
+    fn remember(name: [u8]) = "ichor_notes_remember"
+    fn remembered(mut out: [u8]) -> u64 = "ichor_notes_remembered"
     fn version(mut out: [u8]) -> u64 = "ichor_notes_version"
     /// The day that `typed` means, as in the due date calendar. Nothing if it isn't one.
     fn read_day(typed: [u8], mut out: [u8]) -> u64 = "ichor_notes_read_day"
@@ -70,6 +73,13 @@ priv fn editor_text() -> str needs { NotesHost } {
 priv fn captured_keys() -> str needs { NotesHost } {
     let bytes: [u8; 64] = [0u8; 64]
     let n = NotesHost.captured(mut bytes[..])
+    if n > bytes.len() { "" } else { std.text.from_utf8_lossy(bytes[0..n]) }
+}
+
+/// The note that was open when Ichor last quit.
+priv fn last_note() -> str needs { NotesHost } {
+    let bytes: [u8; 256] = [0u8; 256]
+    let n = NotesHost.remembered(mut bytes[..])
     if n > bytes.len() { "" } else { std.text.from_utf8_lossy(bytes[0..n]) }
 }
 

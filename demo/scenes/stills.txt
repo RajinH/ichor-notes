@@ -1,4 +1,6 @@
 size 700 560
+key t cmd
+wait 0.4
 wait 0.4
 shot today.png
 key p cmd

@@ -486,7 +486,7 @@ int main(void) {
         NSPanel *panel = [[NSPanel alloc] initWithContentRect:NSMakeRect(0, 0, 400, 480) styleMask:NSWindowStyleMaskBorderless
                                                       backing:NSBackingStoreBuffered defer:YES];
         panel.contentView.wantsLayer = YES;
-        attach(panel, 1, 46, 34, 142);
+        attach(panel, 1, 46, 34, 95);
 
         NSString *note = @"# Plan\n- [ ] One\n    - [x] Two\n- Bullet\n1. First\n\n```\n- [ ] code\n```\nCafé 🎉 – done";
         load(note);

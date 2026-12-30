@@ -108,7 +108,7 @@ priv const ICON_W: f32 = 17.0
 
 priv fn draw_header(s: State, mut v: ui.View<Msg>) {
     let bar = v.style(ui.Style { pad: ui.Insets.xy(FRAME_TEXT_X, 0.0) })
-    let buttons = if s.screen == .Settings { HEADER_BUTTONS_W / 3.0 } else { HEADER_BUTTONS_W }
+    let buttons = if s.screen == .Settings { HEADER_BUTTONS_W / 2.0 } else { HEADER_BUTTONS_W }
     let room = v.width() - buttons - FRAME_TEXT_X - 12.0
     v.row("header", ui.Box { h: .Fixed(HEADER_H), align: .Center, style: bar }) { mut v =>
         let title = match s.screen {
@@ -131,7 +131,6 @@ priv fn draw_header(s: State, mut v: ui.View<Msg>) {
         v.space()
         if show_clock { draw_clock(mut v, s.clock) }
         // Settings only needs the way back, which leaves room for the title when zoomed in.
-        if s.screen != .Settings { word_button(mut v, "today", "today", "Today’s note", MUTED, .Today) }
         word_button(mut v, "browse", if away { "back" } else { "list" },
             if away { "Back to note" } else { "Browse notes" }, MUTED, if away { .Back } else { .Browse })
         if s.screen == .Goals { word_button(mut v, "new", "new", "New goal", MUTED, .AddGoal) }

@@ -28,7 +28,7 @@ test "today's note is saved and comes back after a restart" {
     }
 }
 
-test "the panel opens a new day's note after midnight" {
+test "the open note stays open after midnight, and an unused page moves to the new day" {
     provide { std.sys.MemFs, std.sys.Clock.Fixed, Sqlite } {
         let db = open_store(":memory:")?
         defer Sqlite.close(db)
@@ -36,11 +36,40 @@ test "the panel opens a new day's note after midnight" {
         let today = s.today.clone()
         s.today = "1969-12-01"
         s.current = "1969-12-01"
-        let calls = send(mut s, "- [ ] Left over", .Show)
-        assert s.current == today
-        assert s.text == "- [ ] "
+        let calls = send(mut s, "- [ ] ", .Show)
+        assert s.current == today && s.text == "- [ ] "
         assert calls.contains(.SetText)
+
+        s.today = "1969-12-01"
+        s.current = "1969-12-01"
+        let calls = send(mut s, "- [ ] Left over", .Show)
+        assert s.current == "1969-12-01" && s.today == today
+        assert calls.is_empty()
+        let _ = send(mut s, "- [ ] Left over", .Today)
+        assert s.current == today && s.text == "- [ ] "
         assert stored_notes(db)?[0].text == "- [ ] Left over"
+    }
+}
+
+test "a restart goes back to the last note" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Sqlite } {
+        let db = open_store(":memory:")?
+        defer Sqlite.close(db)
+        let s = load("/ichor", db)?
+        reopen(mut s, "note-gone")
+        assert s.current == s.today && s.text == "- [ ] "
+        store_note(db, "note-old", "Old", 1000)?
+        store_note(db, "note-new", "New", 2000)?
+        let s = load("/ichor", db)?
+        reopen(mut s, "note-old")
+        assert s.current == "note-old" && s.text == "Old"
+        for gone in ["", "note-gone"] {
+            reopen(mut s, gone)
+            assert s.current == "note-new"
+        }
+        // So does moving the open note to the Trash.
+        let _ = send(mut s, "New", .Trash("note-new"))
+        assert s.current == "note-old" && s.text == "Old"
     }
 }
 
