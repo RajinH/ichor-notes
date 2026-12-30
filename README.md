@@ -21,6 +21,13 @@
 
 Press ⌃⌥N in any app and your note is there, right where you left it. Press it again and it's gone.
 
+```sh
+brew tap rajinh/ichor https://github.com/RajinH/ichor-notes
+brew install --cask rajinh/ichor/ichor
+```
+
+macOS blocks the first launch, so [approve it once](#opening-it-the-first-time). You can also [download it](#install) without Homebrew.
+
 ## See it work
 
 ### Plan a release without leaving the keyboard
@@ -65,6 +72,8 @@ You need a Mac with Apple Silicon and macOS 15 or later.
 brew tap rajinh/ichor https://github.com/RajinH/ichor-notes
 brew install --cask rajinh/ichor/ichor
 ```
+
+To update later, run `brew update && brew upgrade --cask rajinh/ichor/ichor`. To remove it, run `brew uninstall --cask rajinh/ichor/ichor`. Your notes stay where they are.
 
 **Download**
 
