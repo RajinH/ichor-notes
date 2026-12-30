@@ -1,0 +1,413 @@
+namespace ichor;
+
+// Goals: something to do so many times a day, week, month or year, or by a date. A goal that
+// repeats is one whose deadline keeps moving, so they all share one list. Each one is also a tag.
+
+@derive(Copy, Eq)
+priv enum Period {
+    Day
+    Week
+    Month
+    Year
+    /// Once, by `due_on`.
+    Date
+}
+
+/// How often a goal was logged on a day.
+priv struct DayCount {
+    priv day: str
+    priv count: u64
+}
+
+priv struct Goal {
+    priv id: i64 = 0
+    /// Lowercase, without the "@".
+    priv name: str = ""
+    /// How many times. 0 counts the checklist items that have its tag.
+    priv target: u64 = 1
+    priv period: Period = .Day
+    priv due_on: str = ""
+    priv created: str = ""
+    priv logs: Vec<DayCount> = []
+    /// Checklist items with its tag, when `target` is 0.
+    priv tasks_done: u64 = 0
+    priv tasks: u64 = 0
+}
+
+/// How many days back a goal can be logged.
+priv const DAYS_SHOWN: u64 = 14
+priv const MOST_TIMES: u64 = 999
+priv const LONGEST_NAME: u64 = 24
+
+priv fn day_plus(day: str, by: i64) -> str {
+    let .Some(date) = note_date(day) else { return day.clone() }
+    std.time.format_date(std.time.add_days(date, by))
+}
+
+/// The first and last day of the stretch that counts towards the goal right now.
+priv fn goal_window(g: Goal, today: str) -> (str, str) {
+    let .Some(date) = note_date(today) else { return ("", "") }
+    match g.period {
+        .Day => (today.clone(), today.clone())
+        .Week => {
+            // Weeks start on Monday, and 1970 started on a Thursday.
+            let monday = day_plus(today, -std.i64.rem_floor(std.time.days_from_civil(date) + 3, 7))
+            let sunday = day_plus(monday, 6)
+            (move monday, move sunday)
+        }
+        .Month => {
+            let first = std.time.add_days(date, 1 - date.day.to_i64())
+            let next = std.time.add_months(first, 1)
+            (std.time.format_date(first), std.time.format_date(std.time.add_days(next, -1)))
+        }
+        .Year => {
+            let year = today[0..4]
+            ("$year-01-01", "$year-12-31")
+        }
+        // A day before the goal was added can still be logged for it.
+        .Date => (day_plus(g.created, 1 - DAYS_SHOWN.to_i64()), g.due_on.clone())
+    }
+}
+
+/// How much is done, and out of how much.
+priv fn goal_progress(g: Goal, today: str) -> (u64, u64) {
+    if g.target == 0 && g.tasks > 0 { return (g.tasks_done, g.tasks) }
+    let (from, to) = goal_window(g, today)
+    let count: u64 = 0
+    for log in g.logs { if log.day >= from && log.day <= to { count += log.count } }
+    if g.target == 0 { return (if count > 0 { 1 } else { 0 }, 1) }
+    (count, g.target)
+}
+
+priv fn is_met(g: Goal, today: str) -> bool {
+    let (done, total) = goal_progress(g, today)
+    done >= total
+}
+
+priv fn is_expired(g: Goal, today: str) -> bool { g.period == .Date && g.due_on < today }
+
+priv fn logged_on(g: Goal, day: str) -> u64 {
+    for log in g.logs { if log.day == day { return log.count } }
+    0
+}
+
+/// "3/week", "12 by jun 30" or "by mar 15".
+priv fn goal_rate(g: Goal, today: str) -> str {
+    match g.period {
+        .Day => "${g.target}/day"
+        .Week => "${g.target}/week"
+        .Month => "${g.target}/month"
+        .Year => "${g.target}/year"
+        .Date => if g.target == 0 { "by ${due_day(g.due_on, today)}" } else { "${g.target} by ${due_day(g.due_on, today)}" }
+    }
+}
+
+/// "today", "tomorrow", "sun" within a week, or "mar 15".
+priv fn goal_due(g: Goal, today: str) -> str {
+    let (_, day) = goal_window(g, today)
+    if days_until(day, today) == 1 { "tomorrow" } else { due_brief(day, today) }
+}
+
+/// What a day looks like in the grid: done, partly done or nothing.
+priv fn day_mark(g: Goal, day: str) -> str {
+    let count = logged_on(g, day)
+    if count == 0 { "." } else if g.period == .Day && count < g.target { "+" } else { "#" }
+}
+
+/// How many repeating goals have met their target, and how many there are.
+priv fn goals_met(goals: Vec<Goal>, today: str) -> (u64, u64) {
+    let met: u64 = 0
+    let all: u64 = 0
+    for g in goals {
+        if g.period == .Date { continue }
+        all += 1
+        if is_met(g, today) { met += 1 }
+    }
+    (met, all)
+}
+
+/// What's left first, then what's met, then what ran out. Soonest first within each.
+priv fn sort_goals(mut goals: Vec<Goal>, today: str) {
+    std.slice.sort_by(mut goals[..], |a, b| goal_order(a, today).cmp(goal_order(b, today)))
+}
+
+priv fn goal_order(g: Goal, today: str) -> str {
+    let (_, due) = goal_window(g, today)
+    let rank = if is_met(g, today) { "1" } else if is_expired(g, today) { "2" } else { "0" }
+    "$rank $due"
+}
+
+/// A goal read from what's typed, or what's still missing.
+priv enum Entry {
+    Ready(Goal)
+    Missing(str)
+}
+
+priv fn period_word(word: str) -> Option<Period> {
+    match word {
+        "day" | "days" | "daily" => .Some(.Day)
+        "week" | "weeks" | "weekly" => .Some(.Week)
+        "month" | "months" | "monthly" => .Some(.Month)
+        "year" | "years" | "yearly" => .Some(.Year)
+        _ => .None
+    }
+}
+
+/// "3", or "3x".
+priv fn times_word(word: str) -> Option<u64> {
+    let digits = if word.ends_with("x") { word[0..word.len() - 1] } else { word }
+    if digits.is_empty() { return .None }
+    let n: u64 = 0
+    for i in 0..digits.len() {
+        let c = digits.byte(i)
+        if c < '0' || c > '9' { return .None }
+        // Any number that's too big will do.
+        if n <= MOST_TIMES { n = n * 10 + (c - 48).to_u64() }
+    }
+    .Some(n)
+}
+
+/// Splits "launch by mar 15" into "launch" and "mar 15".
+priv fn split_date(text: str) -> (str, str) {
+    let all = " ${text.lower()} "
+    let at: Option<u64> = .None
+    let from: u64 = 0
+    loop {
+        let next = from + (all[from..all.len()].find(" by ") ?? break)
+        at = .Some(next)
+        from = next + 1
+    }
+    let .Some(cut) = at else { return (all.trim().clone(), "") }
+    (all[0..cut].trim().clone(), all[cut + 4..all.len()].trim().clone())
+}
+
+/// Reads "gym 3/week", "read 12 books/year", "launch by mar 15" or "read 12 by jun 30". The words
+/// before the number are the name. `day` is what the date after "by" came to, or nothing.
+priv fn read_goal(text: str, day: str, today: str) -> Entry {
+    let (about, date) = split_date(text)
+    let words: Vec<str> = []
+    for word in std.text.split(about.replace("/", " / "), " ") { if !word.is_empty() { words.push(word.clone()) } }
+    let names: Vec<str> = []
+    let times: Option<u64> = .None
+    let period: Option<Period> = .None
+    for i in 0..words.len() {
+        let word = words[i]
+        let before = if i > 0 { words[i - 1].clone() } else { "" }
+        let joins = before == "/" || before == "a" || before == "an" || before == "per" || before == "every" || before == "each"
+        // "Leg day" is a name, and "gym every day" isn't.
+        let is_period = period_word(word) is .Some(_) && !names.is_empty() && (joins || times is .Some(_) || word.ends_with("ly"))
+        if is_period {
+            if times is .None && joins && before != "/" && names.len() > 1 { names.truncate(names.len() - 1) }
+            period = period_word(word)
+        } else if times_word(word) is .Some(n) && !names.is_empty() {
+            if times is .Some(_) { return .Missing("one number is enough") }
+            times = .Some(n)
+        } else if word != "/" && times is .None && period is .None { names.push(word.clone()) }
+    }
+
+    if names.is_empty() { return .Missing("start with a name, such as gym") }
+    let name = names[0].clone()
+    for i in 1..names.len() { name.push("-"); name.push(names[i]) }
+    if name.starts_with("@") { name = name[1..name.len()].clone() }
+    let tag = chars_of("@$name")
+    let found = tags_at(tag)
+    if found.len() != 1 || found[0] != (0, tag.len()) { return .Missing("names are letters, numbers and -") }
+    if tag.len() > LONGEST_NAME + 1 { return .Missing("that name is too long") }
+    if is_filter("@$name") { return .Missing("@$name already finds due dates") }
+
+    let g = Goal { name: move name, created: today.clone() }
+    if times is .Some(n) {
+        if n == 0 || n > MOST_TIMES { return .Missing("pick a number from 1 to $MOST_TIMES") }
+        g.target = n
+    }
+    if period is .Some(p) {
+        if !date.is_empty() { return .Missing("it can’t repeat and have a date") }
+        g.period = p
+        return .Ready(move g)
+    }
+    if date.is_empty() { return .Missing("add 3/week, daily or by mar 15") }
+    if day.is_empty() { return .Missing("by which day?") }
+    if day < today { return .Missing("that day has passed") }
+    g.period = .Date
+    g.due_on = day.clone()
+    if times is .None { g.target = 0 }
+    .Ready(move g)
+}
+
+priv fn goal_index(goals: Vec<Goal>, name: str) -> Option<u64> {
+    for i in 0..goals.len() { if goals[i].name == name { return .Some(i) } }
+    .None
+}
+
+/// What pressing Return would do with what's typed.
+priv fn entry_preview(s: State) -> str {
+    match read_goal(s.query, s.typed_day, s.today) {
+        .Missing(what) => what.clone()
+        .Ready(g) => {
+            let rate = goal_rate(g, s.today)
+            let counts = if g.target == 0 { ", counts tasks with @${g.name}" } else { "" }
+            if goal_index(s.goals, g.name) is .Some(at) { "${g.name}: ${goal_rate(s.goals[at], s.today)} -> $rate" }
+            else { "${g.name}: $rate$counts" }
+        }
+    }
+}
+
+priv fn period_name(p: Period) -> str {
+    match p { .Day => "day", .Week => "week", .Month => "month", .Year => "year", .Date => "date" }
+}
+
+/// Reads the goals that aren't archived, with as much of their history as they need.
+priv fn stored_goals(db: u64, today: str) -> Vec<Goal> needs { Sqlite, std.sys.Clock } fails { StoreError } {
+    let goals: Vec<Goal> = []
+    query(db, "SELECT id, name, target, period, coalesce(due_on, ''), created_at FROM goals WHERE archived_at IS NULL ORDER BY id", []) { row =>
+        goals.push(Goal {
+            id: Sqlite.int(row, 0), name: column_text(row, 1), target: Sqlite.int(row, 2).to_u64(),
+            period: period_word(column_text(row, 3)) ?? .Date, due_on: column_text(row, 4), created: local_day(Sqlite.int(row, 5))
+        })
+    }?
+    if goals.is_empty() { return goals }
+    let since = day_plus("${today[0..4]}-01-01", -DAYS_SHOWN.to_i64())
+    query(db, "SELECT goal_id, day, count FROM goal_logs JOIN goals ON goals.id = goal_id
+        WHERE archived_at IS NULL AND (period = 'date' OR day >= ?) ORDER BY day", [.Text(since)]) { row =>
+        let id = Sqlite.int(row, 0)
+        for i in 0..goals.len() {
+            if goals[i].id == id { goals[i].logs.push(DayCount { day: column_text(row, 1), count: Sqlite.int(row, 2).to_u64() }) }
+        }
+    }?
+    goals
+}
+
+/// Counts the checklist items tagged with each goal that goes by them. They're in the grid on the day they were done.
+priv fn count_tasks(db: u64, mut goals: Vec<Goal>) needs { Sqlite, std.sys.Clock } fails { StoreError } {
+    let any = false
+    for g in goals { if g.target == 0 { any = true } }
+    if !any { return }
+    let marked: Vec<bool> = Vec.filled(goals.len(), false)
+    query(db, "SELECT title, done, coalesce(completed_at, 0) FROM tasks WHERE title LIKE '%@%'", []) { row =>
+        let title = folded(without_links(column_text(row, 0)))
+        let done = Sqlite.int(row, 1) != 0
+        for i in 0..marked.len() { marked[i] = false }
+        for (from, to) in tags_at(title) {
+            if goal_index(goals, text_of(title, from + 1, to)) is .Some(i) {
+                if goals[i].target != 0 || marked[i] { continue }
+                marked[i] = true
+                if goals[i].tasks == 0 { goals[i].logs = [] }
+                goals[i].tasks += 1
+                if done {
+                    goals[i].tasks_done += 1
+                    add_log(mut goals[i], local_day(Sqlite.int(row, 2)), 1)
+                }
+            }
+        }
+    }?
+}
+
+priv fn add_log(mut g: Goal, day: str, by: i64) {
+    for i in 0..g.logs.len() {
+        if g.logs[i].day == day {
+            let count = g.logs[i].count.to_i64() + by
+            g.logs[i].count = if count < 0 { 0 } else { count.to_u64() }
+            return
+        }
+    }
+    if by > 0 { g.logs.push(DayCount { day: day.clone(), count: by.to_u64() }) }
+}
+
+/// Reads every goal again and puts them in order. The one that was picked stays picked.
+priv fn refresh_goals(mut s: State) needs { Sqlite, std.sys.Clock } {
+    let read: Result<Vec<Goal>, StoreError> = try {
+        let goals = stored_goals(s.db, s.today)?
+        count_tasks(s.db, mut goals)?
+        move goals
+    }
+    let .Ok(goals) = move read else { s.hint = "can’t read your goals"; return }
+    let name = if s.picked < s.goals.len() { s.goals[s.picked].name.clone() } else { "" }
+    s.goals = move goals
+    let today = s.today.clone()
+    sort_goals(mut s.goals, today)
+    if s.screen == .Goals { s.picked = goal_index(s.goals, name) ?? 0 }
+}
+
+/// Adds a goal, or changes the one with that name. Archived goals come back with their history.
+priv fn store_goal(db: u64, g: Goal, now: i64) needs { Sqlite } fails { StoreError } {
+    run(db, "INSERT INTO goals (name, target, period, due_on, created_at) VALUES (?1, ?2, ?3, nullif(?4, ''), ?5)
+        ON CONFLICT (name) DO UPDATE SET target = ?2, period = ?3, due_on = nullif(?4, ''),
+            created_at = CASE WHEN archived_at IS NULL THEN created_at ELSE ?5 END, archived_at = NULL",
+        [.Text(g.name.clone()), .Int(g.target.to_i64()), .Text(period_name(g.period)), .Text(g.due_on.clone()), .Int(now)])?
+}
+
+priv fn store_log(db: u64, id: i64, day: str, count: u64) needs { Sqlite } fails { StoreError } {
+    if count == 0 { run(db, "DELETE FROM goal_logs WHERE goal_id = ? AND day = ?", [.Int(id), .Text(day.clone())])? }
+    else {
+        run(db, "INSERT INTO goal_logs (goal_id, day, count) VALUES (?1, ?2, ?3)
+            ON CONFLICT (goal_id, day) DO UPDATE SET count = ?3", [.Int(id), .Text(day.clone()), .Int(count.to_i64())])?
+    }
+}
+
+/// Adds what's typed.
+priv fn add_goal(mut s: State) needs { Sqlite, std.sys.Clock } {
+    let .Ready(g) = read_goal(s.query, s.typed_day, s.today) else { return }
+    let saved = try store_goal(s.db, g, now_ms())
+    if saved is .Err { s.hint = "couldn’t save that"; return }
+    s.adding = false
+    s.query = ""
+    s.typed_day = ""
+    s.goal_day = 0
+    refresh_goals(mut s)
+    s.picked = goal_index(s.goals, g.name) ?? 0
+}
+
+/// Logs the picked goal on the chosen day, or takes one back. The rows stay where they are.
+priv fn log_goal(mut s: State, by: i64) needs { Sqlite } {
+    s.hint = ""
+    if s.picked >= s.goals.len() { return }
+    let at = s.picked
+    let day = day_plus(s.today, -s.goal_day.to_i64())
+    if s.goals[at].target == 0 && s.goals[at].tasks > 0 {
+        s.hint = "tick its tasks to move it"
+        return
+    }
+    let count = logged_on(s.goals[at], day)
+    if by > 0 && s.goals[at].period == .Date && day > s.goals[at].due_on { s.hint = "its date has passed"; return }
+    if (by < 0 && count == 0) || (by > 0 && (count >= MOST_TIMES || (s.goals[at].target == 0 && is_met(s.goals[at], s.today)))) { return }
+    let next = (count.to_i64() + by).to_u64()
+    let saved = try store_log(s.db, s.goals[at].id, day, next)
+    if saved is .Err { s.hint = "couldn’t save that"; return }
+    add_log(mut s.goals[at], day, by)
+}
+
+/// Takes the picked goal off the list. Its history stays in the database.
+priv fn archive_goal(mut s: State) needs { Sqlite, std.sys.Clock } {
+    if s.picked >= s.goals.len() { return }
+    let saved = try run(s.db, "UPDATE goals SET archived_at = ? WHERE id = ?", [.Int(now_ms()), .Int(s.goals[s.picked].id)])
+    if saved is .Err { s.hint = "couldn’t save that"; return }
+    let gone = s.goals.remove(s.picked) ?? return
+    s.hint = "archived ${gone.name}"
+    if s.picked > 0 && s.picked >= s.goals.len() { s.picked -= 1 }
+}
+
+/// Goals with a date that a search such as "@due" finds. They're open until they're met.
+priv fn due_goals(goals: Vec<Goal>, query: str, today: str) -> Vec<Hit> {
+    let hits: Vec<Hit> = []
+    let terms = search_terms(query)
+    for g in goals {
+        if g.period != .Date || is_met(g, today) { continue }
+        let name = folded(g.name)
+        let line = "@${g.due_on}"
+        let marks: Vec<u64> = []
+        let passes = true
+        for term in terms {
+            if due_filter(term.text, line, today) is .Some(due) { if !due { passes = false } }
+            else if term.tag { if !"@${g.name}".starts_with(term.text) { passes = false } }
+            else if fuzzy(name, term.letters) is .Some(m) { for at in m.marks { marks.push(at) } }
+            else { passes = false }
+        }
+        if !passes { continue }
+        let (done, total) = goal_progress(g, today)
+        hits.push(Hit {
+            note: "", title: "goal", line: 0, text: g.name.clone(), marks: move marks, mark: "[$done/$total] ", due: g.due_on.clone(),
+            goal: true
+        })
+    }
+    hits
+}

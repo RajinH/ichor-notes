@@ -1,0 +1,33 @@
+namespace ichor;
+
+// The host and every loaded view are built with the same compiler and layout.
+priv struct DrawFrame {
+    priv state: State
+    priv view: ui.View<Msg>
+}
+
+@export("ichor_view_draw")
+pub fn render_frame(handle: u64) -> u32 {
+    let result = std.hot.try_with_box_mut<DrawFrame, u32>(handle) { mut frame =>
+        draw(frame.state, mut frame.view)
+        1
+    }
+    result ?? 0
+}
+
+extern service LiveHost {
+    fn start(directory: [u8]) -> u32 = "ichor_hot_start"
+    fn poll() = "ichor_hot_poll"
+    fn render(handle: u64) -> u32 = "ichor_hot_draw"
+    fn stop() = "ichor_hot_stop"
+}
+
+priv fn draw_live(s: State, mut v: ui.View<Msg>) needs { LiveHost } {
+    let empty = ui.View.new<Msg>(0, 0.0, 0.0)
+    let frame = DrawFrame { state: s.clone(), view: std.mem.replace(mut v, move empty) }
+    let handle = std.hot.box_new(move frame)
+    let drew = LiveHost.render(handle)
+    let out = std.hot.box_into_inner<DrawFrame>(handle)
+    v = move out.view
+    if drew == 0 { draw(s, mut v) }
+}

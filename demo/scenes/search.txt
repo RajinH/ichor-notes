@@ -1,0 +1,19 @@
+size 640 440
+record
+say ⇧⌘F  search every line of every note
+wait 0.8
+key f cmd shift
+wait 1.2
+say Skip letters, in any order
+type jitr rtry
+wait 1.6
+say Return  opens the note at that line
+key return
+wait 2
+say ⇧⌘D  everything that's due, soonest first
+key d cmd shift
+wait 1.8
+say Narrow it down by tag
+type @mara
+wait 2
+stop

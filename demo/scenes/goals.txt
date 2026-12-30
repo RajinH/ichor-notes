@@ -1,0 +1,48 @@
+size 640 440
+record
+say ⇧⌘G  goals and habits
+wait 0.6
+key g cmd shift
+wait 1.2
+say Space  log one for today
+key space
+wait 0.9
+say ←  catch up on an earlier day
+key left
+wait 0.3
+key left
+wait 0.3
+key left
+wait 0.3
+key left
+wait 0.3
+key left
+wait 0.4
+key space
+wait 1
+say N  add one in plain words
+key n
+wait 0.3
+type stretch daily
+wait 0.7
+key return
+wait 1
+key up
+wait 0.2
+key up
+wait 0.2
+key up
+wait 0.2
+key up
+wait 0.2
+say A goal can follow the tasks with its tag
+key down
+wait 0.3
+key down
+wait 0.3
+key down
+wait 0.8
+say Return  every line that mentions it
+key return
+wait 2
+stop

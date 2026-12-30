@@ -1,0 +1,354 @@
+namespace ichor;
+
+/// One note, written in Markdown. A daily note is named for its date; other notes start with `note-`.
+priv struct Note {
+    priv name: str
+    priv text: str
+    priv edited_at: i64 = 0
+    /// The local date it was last edited, such as "2026-12-29".
+    priv edited: str = ""
+}
+
+/// What the window shows.
+@derive(Copy, Eq)
+priv enum Screen {
+    Note
+    List
+    /// Lines from every note.
+    Search
+    Goals
+    Settings
+}
+
+priv struct State {
+    /// The open database.
+    priv db: u64 = 0
+    priv directory: str = ""
+    /// Every saved note, most recently edited first.
+    priv notes: Vec<Note> = []
+    /// The note in the editor. It joins `notes` once it has content to save.
+    priv current: str = ""
+    priv text: str = ""
+    /// The open note follows the calendar: showing the panel on a new day opens that day's note.
+    priv follow_today: bool = true
+    priv today: str = ""
+    priv screen: Screen = .Note
+    priv query: str = ""
+    priv picked: u64 = 0
+    /// What the search found, or the tags to start from while it's empty.
+    priv hits: Vec<Hit> = []
+    priv tags: Vec<Tag> = []
+    /// In the order they had when the goals screen opened, so that logging one doesn't move it.
+    priv goals: Vec<Goal> = []
+    /// The tags to suggest from, read when an "@" is typed in the editor.
+    priv known: Vec<KnownTag> = []
+    /// How many days back the goals screen is logging.
+    priv goal_day: u64 = 0
+    /// A new goal is being typed in `query`. `typed_day` is the date in it, if it has one.
+    priv adding: bool = false
+    priv typed_day: str = ""
+    /// Every command's keys, in the order of `default_bindings`.
+    priv bindings: Vec<Binding> = []
+    /// The settings screen is waiting for new keys.
+    priv recording: bool = false
+    /// The keys just pressed, as `s.text` is the editor's text.
+    priv captured: str = ""
+    /// What the last change in settings or goals did.
+    priv hint: str = ""
+    /// Focus mode is on: the window is centered and everything behind it is dark.
+    priv focused: bool = false
+    /// The time in the header, such as "14:05".
+    priv clock: str = ""
+    priv notice: str = ""
+    priv save_error: bool = false
+}
+
+/// Work for the native window, in order, after `update` has changed the state.
+@derive(Eq)
+priv enum HostCall {
+    /// Load `State.text` into the editor.
+    SetText
+    FocusEditor
+    /// Put the caret on a line, counted from 0, and point it out.
+    GoTo(u64)
+    HideEditor
+    /// Put a copy of the note in the Trash, then delete it from the database.
+    Trash { name: str, text: str }
+    Reveal(str)
+    /// Wait for the next key press instead of running it.
+    Record
+    /// Hand the bindings to the window, and stop waiting.
+    Bind
+}
+
+priv const NEW_DAY: str = "- [ ] "
+
+priv fn data_directory() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("ICHOR_DATA_DIR") is .Some(dir) {
+        if !dir.is_empty() { return dir }
+    }
+    if std.sys.Env.var("HOME") is .Some(home_dir) {
+        if !home_dir.is_empty() { return std.path.join(home_dir, "Library/Application Support/Ichor") }
+    }
+    ""
+}
+
+priv fn local_text(at: std.time.Timestamp, format: str) -> str needs { std.sys.Clock } {
+    let here = std.time.local(at) catch { std.sys.IoError { .. } => std.time.utc(at) }
+    std.time.format_civil(here, format)
+}
+
+priv fn local_day(ms: i64) -> str needs { std.sys.Clock } {
+    local_text(std.time.Timestamp { ns: ms * 1_000_000 }, "%Y-%m-%d")
+}
+
+priv fn clock_now() -> str needs { std.sys.Clock } { local_text(std.sys.Clock.wall(), "%H:%M") }
+
+priv fn today_name() -> str needs { std.sys.Clock } { local_text(std.sys.Clock.wall(), "%Y-%m-%d") }
+
+priv fn note_date(name: str) -> Option<std.time.Date> {
+    try { Option.Some(std.time.parse_date(name)?) } catch { std.Malformed { .. } => .None }
+}
+
+/// "Today", "Yesterday", or a short date such as "Mon, Dec 28".
+priv fn day_label(date: std.time.Date, today: str) -> str {
+    let number: u8 = date.day
+    let day = "${std.time.weekday_short(std.time.weekday(date))}, ${std.time.month_short(date.month)} $number"
+    let .Some(now) = note_date(today) else { return day }
+    let age = std.time.days_from_civil(now) - std.time.days_from_civil(date)
+    if age == 0 { return "Today" }
+    if age == 1 { return "Yesterday" }
+    if now.year == date.year { day } else { "$day, ${date.year}" }
+}
+
+/// The words on a line, without its heading, quote, bullet or checkbox marker.
+priv fn line_content(line: str) -> str {
+    let text = line.trim()
+    for marker in ["- [ ]", "- [x]", "- [X]", "- ", "* ", "> "] {
+        if text.starts_with(marker) { return text[marker.len()..text.len()].trim() }
+    }
+    if text == "-" || text == ">" { return "" }
+    let hashes: u64 = 0
+    while hashes < text.len() && text.byte(hashes) == '#' { hashes += 1 }
+    if hashes > 0 && hashes <= 6 && (hashes == text.len() || text.byte(hashes) == ' ') {
+        return text[hashes..text.len()].trim()
+    }
+    move text
+}
+
+priv fn first_words(text: str) -> str {
+    for line in std.text.lines(text) {
+        let content = line_content(line)
+        if !content.is_empty() { return content }
+    }
+    ""
+}
+
+priv fn is_blank(text: str) -> bool { first_words(text).is_empty() }
+
+/// Leaves only the words of Markdown links: "[ABC-1](https://…) today" is "ABC-1 today".
+priv fn without_links(text: str) -> str {
+    if !text.contains("](") { return text.clone() }
+    let out = ""
+    let rest = text.clone()
+    loop {
+        let middle = rest.find("](") ?? break
+        let end = rest[middle..rest.len()].find(")") ?? break
+        let start = middle
+        while start > 0 && rest.byte(start - 1) != '[' { start -= 1 }
+        if start == 0 {
+            out.push(rest[0..middle + 2])
+            rest = rest[middle + 2..rest.len()].clone()
+            continue
+        }
+        out.push(rest[0..start - 1])
+        out.push(rest[start..middle])
+        rest = rest[middle + end + 1..rest.len()].clone()
+    }
+    out.push(rest)
+    out
+}
+
+/// The due date on a line, written as "@2027-01-02".
+priv fn due_in(line: str) -> Option<str> {
+    let from: u64 = 0
+    loop {
+        let at = from + (line[from..line.len()].find("@") ?? return .None)
+        from = at + 1
+        if at + 11 > line.len() || (at > 0 && line.byte(at - 1) != ' ' && line.byte(at - 1) != '(') { continue }
+        let bytes_end = at + 11
+        let ascii = true
+        for i in at + 1..bytes_end { if line.byte(i) > 57 { ascii = false } }
+        if !ascii { continue }
+        let day = line[at + 1..bytes_end]
+        if note_date(day) is .Some(_) { return .Some(day.clone()) }
+    }
+}
+
+/// The earliest due date in a note, not counting tasks that are done.
+priv fn next_due(text: str) -> Option<str> {
+    let first: Option<str> = .None
+    for line in std.text.lines(text) {
+        let item = line.trim()
+        if item.starts_with("- [x]") || item.starts_with("- [X]") { continue }
+        if due_in(item) is .Some(day) {
+            let sooner = match first { .Some(best) => day < best, .None => true }
+            if sooner { first = .Some(day) }
+        }
+    }
+    first
+}
+
+/// "@today", "@late" or "@jan 2".
+priv fn due_label(day: str, today: str) -> str {
+    if day == today { return "@today" }
+    if day < today { return "@late" }
+    let .Some(date) = note_date(day) else { return "" }
+    let number: u8 = date.day
+    "@${std.time.month_short(date.month).lower()} $number"
+}
+
+priv fn note_title(name: str, text: str, today: str) -> str {
+    if note_date(name) is .Some(date) { return day_label(date, today) }
+    let words = without_links(first_words(text))
+    if words.is_empty() { "New note" } else { move words }
+}
+
+priv struct Task {
+    priv title: str
+    priv done: bool
+}
+
+/// The checklist items in a note, leaving out empty ones.
+priv fn tasks_in(text: str) -> Vec<Task> {
+    let tasks: Vec<Task> = []
+    for line in std.text.lines(text) {
+        let item = line.trim()
+        let done = item.starts_with("- [x]") || item.starts_with("- [X]")
+        if !done && !item.starts_with("- [ ]") { continue }
+        let title = line_content(line)
+        if !title.is_empty() { tasks.push(Task { title: move title, done }) }
+    }
+    tasks
+}
+
+/// How many checklist items are done, and how many there are.
+priv fn progress(text: str) -> (u64, u64) {
+    let tasks = tasks_in(text)
+    let done: u64 = 0
+    for task in tasks { if task.done { done += 1 } }
+    (done, tasks.len())
+}
+
+priv fn note_index(s: State, name: str) -> Option<u64> {
+    for i in 0..s.notes.len() {
+        if s.notes[i].name == name { return .Some(i) }
+    }
+    .None
+}
+
+/// Indexes into `notes` that match the search, in display order. Titles can match loosely.
+priv fn matching(s: State) -> Vec<u64> {
+    let query = s.query.trim().lower()
+    let letters = folded(query)
+    let found: Vec<u64> = []
+    for i in 0..s.notes.len() {
+        let note = s.notes[i]
+        if query.is_empty() || note.text.lower().contains(query) || note.name.contains(query)
+            || fuzzy(folded(note_title(note.name, note.text, s.today)), letters) is .Some(_) { found.push(i) }
+    }
+    found
+}
+
+priv fn newest_first(mut notes: Vec<Note>) {
+    for i in 1..notes.len() {
+        let j = i
+        while j > 0 && notes[j].edited_at > notes[j - 1].edited_at {
+            notes.swap(j, j - 1)
+            j -= 1
+        }
+    }
+}
+
+/// Saves the open note. A note nobody has typed in yet stays out of the database.
+priv fn save_current(mut s: State) needs { Sqlite, std.sys.Clock } {
+    let at = note_index(s, s.current)
+    if at is .Some(i) {
+        if s.notes[i].text == s.text { s.save_error = false; return }
+    } else if is_blank(s.text) { return }
+    let edited_at = now_ms()
+    let result = try store_note(s.db, s.current, s.text, edited_at)
+    s.save_error = result is .Err
+    if s.save_error { return }
+    if at is .Some(i) {
+        s.notes[i].text = s.text.clone()
+        s.notes[i].edited_at = edited_at
+        s.notes[i].edited = today_name()
+    } else {
+        s.notes.push(Note { name: s.current.clone(), text: s.text.clone(), edited_at, edited: today_name() })
+    }
+    newest_first(mut s.notes)
+}
+
+/// Puts `name` in the editor. Call after the previous note is saved.
+priv fn open_note(mut s: State, name: str) {
+    s.current = name.clone()
+    s.follow_today = name == s.today
+    s.text = if note_index(s, name) is .Some(i) { s.notes[i].text.clone() }
+        else if s.follow_today { NEW_DAY.clone() } else { "" }
+}
+
+priv fn new_note_name(s: State) -> str needs { std.sys.Clock } {
+    let base = local_text(std.sys.Clock.wall(), "note-%Y%m%d-%H%M%S")
+    let name = base.clone()
+    let copy: u64 = 2
+    while name == s.current || note_index(s, name) is .Some(_) {
+        name = "$base-$copy"
+        copy += 1
+    }
+    name
+}
+
+@derive(std.Json)
+priv struct OldTask {
+    priv id: u64
+    priv title: str
+    priv done: bool = false
+}
+
+@derive(std.Json)
+priv struct OldTasks {
+    priv next_id: u64 = 1
+    priv tasks: Vec<OldTask> = []
+}
+
+/// The to-do list from the first version, as a checklist.
+priv fn old_tasks(directory: str) -> str
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad }
+{
+    let file = std.path.join(directory, "tasks.json")
+    if !std.sys.Fs.exists(file)? { return "" }
+    let saved = std.json.decode<OldTasks>(std.sys.Fs.read_text(file)?)?
+    let text = ""
+    for task in saved.tasks {
+        if !text.is_empty() { text.push("\n") }
+        text.push(if task.done { "- [x] " } else { "- [ ] " })
+        text.push(task.title)
+    }
+    text
+}
+
+/// Reads the notes from an open database, setting it up first if it's new.
+priv fn load(directory: str, db: u64) -> State
+    needs { Sqlite, std.sys.Fs, std.sys.Clock }
+    fails { StoreError }
+{
+    let s = State { db, directory: directory.clone(), today: today_name() }
+    s.notice = set_up(db, directory, s.today)?
+    s.notes = stored_notes(db)?
+    s.goals = stored_goals(db, s.today)?
+    let today = s.today.clone()
+    open_note(mut s, today)
+    s
+}

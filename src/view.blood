@@ -1,0 +1,590 @@
+namespace ichor;
+
+// A terminal window: one amber color, a fixed-width font and a line frame. The native editor's
+// colors are `kLook` in notes_host.m.
+priv const AMBER: u32 = 0xffb347
+/// Overdue.
+priv const RED: u32 = 0xff7a5c
+priv const BACK: u32 = 0x14110b
+priv const INK: u32 = 0xe9dcc0
+priv const MUTED: u32 = 0x94845f
+priv const LINE: u32 = 0x5a4d36
+/// From the window's edge to the frame, and to the text that sits on the frame.
+priv const FRAME_X: f32 = 10.0
+priv const FRAME_TEXT_X: f32 = 20.0
+/// Windows below this width, after zoom, get shorter words.
+priv const NARROW: f32 = 280.0
+
+priv fn hex(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
+
+priv fn mono(size: f32) -> ui.Font { ui.Font.sized(size, ui.FACE_MONO) }
+
+priv fn draw(s: State, mut v: ui.View<Msg>) {
+    let screen = v.style(ui.Style { bg: .Some(hex(BACK)) })
+    v.stack("screen", ui.Box { h: .Fill, style: screen }) { mut v =>
+        let inset = v.style(ui.Style {
+            pad: ui.Insets { left: FRAME_X, top: HEADER_H / 2.0, right: FRAME_X, bottom: FOOTER_H / 2.0 }
+        })
+        v.col("edge", ui.Box { h: .Fill, style: inset }) { mut v =>
+            let line = v.style(ui.Style { border: .Some(hex(LINE)), border_w: 1.0 })
+            v.col("frame", ui.Box { h: .Fill, style: line }) { mut v => v.spacer("inside", .Fill, .Fill) }
+        }
+        v.col("root", ui.Box { h: .Fill }) { mut v =>
+            draw_header(s, mut v)
+            if s.screen == .List { draw_browser(s, mut v) }
+            else if s.screen == .Search { draw_search(s, mut v) }
+            else if s.screen == .Goals { draw_goals(s, mut v) }
+            else if s.screen == .Settings { draw_settings(s, mut v) }
+            // The native editor sits here.
+            else { v.spacer("editor", .Fill, .Fill) }
+            draw_footer(s, mut v)
+        }
+    }
+    v.key(ui.KeyIn.Hotkey { id: CMD_TOGGLE }, ui.Mods {}, .Toggle)
+    v.key(ui.KeyIn.Hotkey { id: CMD_SHOW }, ui.Mods {}, .Show)
+    v.key(ui.KeyIn.Hotkey { id: CMD_HIDE }, ui.Mods {}, .Hide)
+    v.key(ui.KeyIn.Hotkey { id: CMD_EDITED }, ui.Mods {}, .Edited)
+    v.key(ui.KeyIn.Hotkey { id: CMD_NEW }, ui.Mods {}, .New)
+    v.key(ui.KeyIn.Hotkey { id: CMD_TODAY }, ui.Mods {}, .Today)
+    v.key(ui.KeyIn.Hotkey { id: CMD_BROWSE }, ui.Mods {}, .Browse)
+    v.key(ui.KeyIn.Hotkey { id: CMD_SEARCH }, ui.Mods {}, .SearchAll)
+    v.key(ui.KeyIn.Hotkey { id: CMD_TAGGED }, ui.Mods {}, .Tagged)
+    v.key(ui.KeyIn.Hotkey { id: CMD_TAG_STARTED }, ui.Mods {}, .TagStarted)
+    v.key(ui.KeyIn.Hotkey { id: CMD_TAG_TYPED }, ui.Mods {}, .TagTyped)
+    v.key(ui.KeyIn.Hotkey { id: CMD_PRIORITY }, ui.Mods {}, .Priority)
+    v.key(ui.KeyIn.Hotkey { id: CMD_GOALS }, ui.Mods {}, .Goals)
+    v.key(ui.KeyIn.Hotkey { id: CMD_CLOCK }, ui.Mods {}, .Clock)
+    v.key(ui.KeyIn.Hotkey { id: CMD_EXPORT }, ui.Mods {}, .Export)
+    v.key(ui.KeyIn.Hotkey { id: CMD_FOCUS }, ui.Mods {}, .Focus)
+    v.key(ui.KeyIn.Hotkey { id: CMD_SETTINGS }, ui.Mods {}, .Settings)
+    v.key(ui.KeyIn.Hotkey { id: CMD_CAPTURED }, ui.Mods {}, .Captured)
+    v.key(ui.KeyIn.Hotkey { id: CMD_OLDER }, ui.Mods {}, .Older)
+    v.key(ui.KeyIn.Hotkey { id: CMD_NEWER }, ui.Mods {}, .Newer)
+}
+
+/// Text that interrupts the frame, as in "── today ──".
+priv fn on_frame(mut v: ui.View<Msg>, key: str, text: str, color: u32) {
+    // Text doesn't paint a background of its own, so the row covers the line.
+    let cover = v.style(ui.Style { bg: .Some(hex(BACK)), pad: ui.Insets.xy(6.0, 1.0) })
+    let words = v.style(ui.Style { font: mono(12.0), color: .Some(hex(color)) })
+    v.row(key, ui.Box { w: .Hug, style: cover }) { mut v => v.text("words", text, words) }
+}
+
+/// A word that turns into a solid block under the pointer. A clicked button keeps Blood's keyboard
+/// focus, which paints as pressed, so the pressed colors are the plain ones.
+priv fn word_button(mut v: ui.View<Msg>, key: str, word: str, label: str, color: u32, move msg: Msg) {
+    let style = v.style(ui.Style {
+        font: mono(12.0), color: .Some(hex(color)), hover_color: .Some(hex(BACK)), pressed_color: .Some(hex(color)),
+        bg: .Some(hex(BACK)), hover_bg: .Some(hex(AMBER)), pressed_bg: .Some(hex(BACK)), pad: ui.Insets.xy(5.0, 1.0)
+    })
+    v.button_styled(key, word, style, move msg)
+    v.describe_label(label)
+}
+
+/// Width of `text` at 12 points, with the space around it on the frame.
+priv fn frame_width(text: str) -> f32 { chars_of(text).len().to_f32() * 7.3 + 12.0 }
+
+/// As much of `text` as fits on the frame in `room`.
+priv fn cut_to(text: str, room: f32) -> str {
+    let all = chars_of(text)
+    if frame_width(text) <= room { return text.clone() }
+    let most = if room > 34.0 { ((room - 12.0) / 7.3).to_u64() } else { 3 }
+    if all.len() <= most { text.clone() } else { "${text_of(all, 0, most - 1).trim()}…" }
+}
+
+/// The time, beside a small icon.
+priv fn draw_clock(mut v: ui.View<Msg>, time: str) {
+    let cover = v.style(ui.Style { bg: .Some(hex(BACK)), pad: ui.Insets.xy(5.0, 1.0) })
+    let words = v.style(ui.Style { font: mono(12.0), color: .Some(hex(MUTED)) })
+    v.row("clock", ui.Box { w: .Hug, align: .Center, gap: 4.0, style: cover }) { mut v =>
+        v.system_symbol("icon", "clock", 15.0, 11.0, ui.FACE_MEDIUM, ui.IconTint.Color { color: hex(AMBER) })
+        v.describe_label("Time")
+        v.text("words", time, words)
+    }
+}
+
+/// Adds to `frame_width` for the icon.
+priv const ICON_W: f32 = 17.0
+
+priv fn draw_header(s: State, mut v: ui.View<Msg>) {
+    let bar = v.style(ui.Style { pad: ui.Insets.xy(FRAME_TEXT_X, 0.0) })
+    let buttons = if s.screen == .Settings { HEADER_BUTTONS_W / 3.0 } else { HEADER_BUTTONS_W }
+    let room = v.width() - buttons - FRAME_TEXT_X - 12.0
+    v.row("header", ui.Box { h: .Fixed(HEADER_H), align: .Center, style: bar }) { mut v =>
+        let title = match s.screen {
+            .Note => note_title(s.current, s.text, s.today).lower()
+            .List => "notes"
+            .Search => if by_date(s.query) { if v.width() < NARROW { "due" } else { "priority" } } else { "search" }
+            .Goals => if s.adding { "new goal" } else { "goals" }
+            .Settings => "settings"
+        }
+        let away = s.screen != .Note
+        // The title comes first. The menu bar has a clock too.
+        let title_w = frame_width(title)
+        let clock_w = frame_width(s.clock) + ICON_W
+        let show_clock = !s.clock.is_empty() && room - (if title_w < 100.0 { title_w } else { 100.0 }) >= clock_w
+        let room = if show_clock { room - clock_w } else { room }
+        let clip = v.style(ui.Style { clip_children: true })
+        v.row("title", ui.Box { w: .Hug, max_w: if room > 40.0 { room } else { 40.0 }, h: .Hug, style: clip }) { mut v =>
+            on_frame(mut v, "words", cut_to(title, room), AMBER)
+        }
+        v.space()
+        if show_clock { draw_clock(mut v, s.clock) }
+        // Settings only needs the way back, which leaves room for the title when zoomed in.
+        if s.screen != .Settings { word_button(mut v, "today", "today", "Today’s note", MUTED, .Today) }
+        word_button(mut v, "browse", if away { "back" } else { "list" },
+            if away { "Back to note" } else { "Browse notes" }, MUTED, if away { .Back } else { .Browse })
+        if s.screen == .Goals { word_button(mut v, "new", "new", "New goal", MUTED, .AddGoal) }
+        else if s.screen != .Settings { word_button(mut v, "new", "new", "New note", MUTED, .New) }
+    }
+}
+
+/// A ten-step bar such as "[####......] 2/5".
+priv fn progress_bar(done: u64, total: u64) -> str { "${bar_of(done, total)} $done/$total" }
+
+priv fn bar_of(done: u64, total: u64) -> str {
+    let filled = if total == 0 { 0 } else { done * 10 / total }
+    let bar = "["
+    for i in 0..10 { bar.push(if i < filled { "#" } else { "." }) }
+    "$bar]"
+}
+
+/// The shortcuts for the note that fit in `room`, in the order they're drawn. The last one matters most.
+priv fn footer_keys(s: State, room: f32) -> Vec<str> {
+    if s.bindings.is_empty() { return [] }
+    let hide = if s.focused { "esc unfocus" } else { "${keys_symbols(s.bindings[BIND_TOGGLE].keys)} hide" }
+    let done = "${keys_symbols(s.bindings[BIND_DONE].keys)} done"
+    let search = "${keys_symbols(s.bindings[BIND_SEARCH].keys)} search"
+    let left = room - frame_width(hide) - frame_width(done)
+    if left < 0.0 { return [move hide] }
+    if left < frame_width(search) { return [move done, move hide] }
+    [move done, move search, move hide]
+}
+
+priv fn draw_footer(s: State, mut v: ui.View<Msg>) {
+    let bar = v.style(ui.Style { pad: ui.Insets.xy(FRAME_TEXT_X, 0.0) })
+    let narrow = v.width() < NARROW
+    v.row("footer", ui.Box { h: .Fixed(FOOTER_H), align: .Center, style: bar }) { mut v =>
+        if s.save_error {
+            on_frame(mut v, "alert", "! not saved", AMBER)
+            v.space()
+            word_button(mut v, "retry", "retry", "Retry saving", INK, .RetrySave)
+        } else if !s.notice.is_empty() {
+            let cover = v.style(ui.Style { bg: .Some(hex(BACK)), pad: ui.Insets.xy(6.0, 1.0) })
+            let alert = v.style(ui.Style { font: mono(11.0), color: .Some(hex(AMBER)) })
+            v.row("notice", ui.Box { style: cover }) { mut v => v.text_box("words", "! ${s.notice}", .Fill, .Hug, alert) }
+        } else if s.screen == .Settings {
+            if s.recording {
+                on_frame(mut v, "keys", if narrow { "press keys" } else { "press new keys" }, AMBER)
+                v.space()
+                on_frame(mut v, "cancel", "esc cancel", MUTED)
+            } else if !s.hint.is_empty() { on_frame(mut v, "hint", s.hint, AMBER) }
+            else {
+                on_frame(mut v, "keys", if narrow { "↩ change" } else { "enter change" }, MUTED)
+                v.space()
+                on_frame(mut v, "reset", if narrow { "⌘⌫ reset" } else { "cmd-del reset" }, MUTED)
+            }
+        } else if s.screen == .Goals { draw_goal_keys(s, mut v) }
+        else if s.screen == .Search {
+            let lines = s.hits.len()
+            on_frame(mut v, "keys", if narrow { "↩ open" } else { "enter open" }, MUTED)
+            v.space()
+            if lines > 0 { on_frame(mut v, "count", if lines == 1 { "1 line" } else if lines >= MOST_HITS { "$lines+ lines" } else { "$lines lines" }, MUTED) }
+        } else if s.screen == .List {
+            on_frame(mut v, "keys", if narrow { "↩ open" } else { "enter open" }, MUTED)
+            v.space()
+            on_frame(mut v, "trash", if narrow { "⌘⌫ trash" } else { "cmd-del trash" }, MUTED)
+        } else {
+            let (done, total) = progress(s.text)
+            let room = v.width() - 2.0 * FRAME_TEXT_X
+            let keys = footer_keys(s, room - (if total > 0 { frame_width("$done/$total") } else { 0.0 }))
+            let used = 0.0
+            for hint in keys { used += frame_width(hint) }
+            // Goals only show in room that's left over, but they come before the long bar.
+            let (met, repeating) = goals_met(s.goals, s.today)
+            let goals = "goals $met/$repeating"
+            let least = if total > 0 { frame_width("$done/$total") } else { 0.0 }
+            let show_goals = repeating > 0 && used + least + frame_width(goals) <= room
+            if show_goals { used += frame_width(goals) }
+            if total > 0 {
+                let bar = progress_bar(done, total)
+                on_frame(mut v, "progress", if used + frame_width(bar) <= room { bar } else { "$done/$total" },
+                    if done == total { AMBER } else { MUTED })
+            }
+            if show_goals {
+                word_button(mut v, "goals", goals, "$met of $repeating goals met. Show goals", if met == repeating { AMBER } else { MUTED }, .Goals)
+            }
+            v.space()
+            for i in 0..keys.len() { on_frame(mut v, "keys-$i", keys[i], MUTED) }
+        }
+    }
+}
+
+/// The search field, with the keys that work the list below it.
+priv fn search_box(s: State, mut v: ui.View<Msg>, height: f32, field: ui.StyleId) {
+    v.field("search", if s.screen == .Goals { "New goal" } else if s.screen == .Settings { "Search keys" } else if s.screen == .Search { "Search every line" } else { "Search notes" }, s.query, ui.FieldSpec { h: .Fixed(height), style: field }) { move text =>
+        Msg.Search(move text)
+    }
+    v.on_key(.Enter, ui.Mods {}, .OpenPicked)
+    v.on_key(.Escape, ui.Mods {}, .Back)
+    v.on_key(.Up, ui.Mods {}, .MovePick(-1))
+    v.on_key(.Down, ui.Mods {}, .MovePick(1))
+    v.on_key(.Backspace, ui.Mods { cmd: true }, .TrashPicked)
+}
+
+/// The first row to draw. Arrow keys can move past the bottom edge, so the list starts far enough
+/// down to show the pick.
+priv fn first_row(picked: u64) -> u64 { if picked > 4 { picked - 4 } else { 0 } }
+
+/// The first line of `text`. Whatever would wrap below it is clipped.
+priv fn one_line(mut v: ui.View<Msg>, key: str, text: str, height: f32, style: ui.StyleId) {
+    let clip = v.style(ui.Style { clip_children: true })
+    v.col(key, ui.Box { h: .Fixed(height), style: clip }) { mut v => v.text_box("line", text, .Fill, .Hug, style) }
+}
+
+priv fn draw_find(s: State, mut v: ui.View<Msg>) {
+    let prompt = v.style(ui.Style { font: mono(13.0), color: .Some(hex(AMBER)) })
+    let field = v.style(ui.Style {
+        font: mono(13.0), color: .Some(hex(INK)), caret_ink: .Some(hex(AMBER)), bg: .Some(hex(BACK)),
+        border: .Some(hex(BACK)), pad: ui.Insets.xy(6.0, 5.0)
+    })
+    let line = v.style(ui.Style { pad: ui.Insets { left: 26.0, top: 0.0, right: 22.0, bottom: 4.0 } })
+    v.row("find", ui.Box { align: .Center, style: line }) { mut v =>
+        v.text("prompt", if s.screen == .Goals { "+" } else { "/" }, prompt)
+        search_box(s, mut v, 28.0, field)
+    }
+}
+
+priv fn draw_browser(s: State, mut v: ui.View<Msg>) {
+    draw_find(s, mut v)
+    let found = matching(s)
+    if found.is_empty() {
+        let hint = v.style(ui.Style { font: mono(12.5), color: .Some(hex(MUTED)) })
+        v.col("empty", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.text("message", if s.notes.is_empty() { "-- no notes yet --" } else { "-- no matches --" }, hint)
+        }
+        return
+    }
+    let list = v.style(ui.Style { pad: ui.Insets.xy(18.0, 0.0) })
+    let plain = v.style(ui.Style { hover_bg: .Some(hex(0x2a2315)), bg: .Some(hex(BACK)), pad: ui.Insets.xy(8.0, 3.0) })
+    let picked = v.style(ui.Style { bg: .Some(hex(AMBER)), hover_bg: .Some(hex(AMBER)), pad: ui.Insets.xy(8.0, 3.0) })
+    let first = first_row(s.picked)
+    v.scroll("notes", ui.Box { h: .Fill, style: list }) { mut v =>
+        for i in first..found.len() {
+            let note = s.notes[found[i]]
+            let on = i == s.picked
+            let title = v.style(ui.Style { font: mono(13.0), color: .Some(hex(if on { BACK } else { INK })) })
+            let about = v.style(ui.Style { font: mono(12.0), color: .Some(hex(if on { BACK } else { MUTED })) })
+            let cut = v.style(ui.Style {
+                font: mono(12.0), color: .Some(hex(if on { BACK } else { MUTED })),
+                bg: .Some(ui.Color.clear()), hover_bg: .Some(hex(INK)), hover_color: .Some(hex(BACK)), pad: ui.Insets.xy(4.0, 0.0)
+            })
+            let label = note_title(note.name, note.text, s.today)
+            let (done, total) = progress(note.text)
+            v.row(note.name, ui.Box { align: .Center, gap: 8.0, style: if on { picked } else { plain } }) { mut v =>
+                v.on_click(.Open(note.name.clone()))
+                v.describe_click_label("Open $label")
+                one_line(mut v, "title", "${if on { ">" } else { " " }} ${label.lower()}", 18.0, title)
+                if next_due(note.text) is .Some(day) {
+                    let soon = v.style(ui.Style { font: mono(12.0), color: .Some(hex(if on { BACK } else if day < s.today { RED } else if day == s.today { AMBER } else { MUTED })) })
+                    v.text("due", due_label(day, s.today), soon)
+                }
+                if total > 0 { v.text("about", "$done/$total", about) }
+                v.button_styled("trash", "x", cut, .Trash(note.name.clone()))
+                v.describe_label("Move $label to Trash")
+            }
+        }
+    }
+}
+
+/// The first row to draw of results in date order, whose headings take up space too.
+priv fn first_due_row(s: State) -> u64 {
+    let first = s.picked
+    let used: u64 = 2
+    while first > 0 {
+        used += if due_group(s.hits[first - 1].due, s.today) == due_group(s.hits[first].due, s.today) { 1 } else { 2 }
+        if used > 5 { break }
+        first -= 1
+    }
+    first
+}
+
+/// Width of one character at 13 points.
+priv const CELL: f32 = 7.83
+
+/// A line with the matching characters picked out, in runs of one color. A match far along the
+/// line is brought into view.
+priv fn draw_line(mut v: ui.View<Msg>, hit: Hit, room: u64, on: bool) {
+    let text = chars_of(hit.text)
+    let marked: Vec<bool> = Vec.filled(text.len(), false)
+    let first = text.len()
+    for at in hit.marks { if at < text.len() { marked[at] = true; if at < first { first = at } } }
+    let start = if text.len() <= room || first < room * 2 / 3 || first == text.len() { 0 } else { first - room / 3 }
+    let end = if text.len() - start > room { start + room } else { text.len() }
+
+    let plain = v.style(ui.Style { font: mono(13.0), color: .Some(hex(if on { BACK } else if hit.mark == "[x] " { MUTED } else { INK })) })
+    let found = v.style(ui.Style { font: mono(13.0), color: .Some(hex(AMBER)), bg: .Some(hex(BACK)) })
+    let block = v.style(ui.Style { bg: .Some(hex(if on { BACK } else { 0x3d3016 })) })
+    let clip = v.style(ui.Style { clip_children: true })
+    v.row("line", ui.Box { h: .Fixed(18.0), align: .Center, style: clip }) { mut v =>
+        v.text("mark", "${if on { ">" } else { " " }} ${hit.mark}${if start > 0 { "…" } else { "" }}", plain)
+        let at = start
+        while at < end {
+            let to = at
+            while to < end && marked[to] == marked[at] { to += 1 }
+            let run = text_of(text, at, to)
+            if marked[at] { v.row("found-$at", ui.Box { w: .Hug, h: .Hug, style: block }) { mut v => v.text("words", run, found) } }
+            else { v.text("run-$at", run, plain) }
+            at = to
+        }
+    }
+}
+
+priv fn draw_search(s: State, mut v: ui.View<Msg>) {
+    draw_find(s, mut v)
+    if row_count(s) == 0 {
+        let hint = v.style(ui.Style { font: mono(12.5), color: .Some(hex(MUTED)) })
+        v.col("empty", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.text("message", if s.query.trim().is_empty() { "-- type to search --" } else { "-- no matches --" }, hint)
+        }
+        return
+    }
+    let list = v.style(ui.Style { pad: ui.Insets.xy(18.0, 0.0) })
+    let plain = v.style(ui.Style { hover_bg: .Some(hex(0x2a2315)), bg: .Some(hex(BACK)), pad: ui.Insets.xy(8.0, 3.0) })
+    let picked = v.style(ui.Style { bg: .Some(hex(AMBER)), hover_bg: .Some(hex(AMBER)), pad: ui.Insets.xy(8.0, 3.0) })
+    let dated = !s.hits.is_empty() && by_date(s.query)
+    let first = if dated { first_due_row(s) } else { first_row(s.picked) }
+    let wide = ((v.width() - 52.0) / CELL).to_u64()
+    v.scroll("hits", ui.Box { h: .Fill, style: list }) { mut v =>
+        for i in first..s.tags.len() {
+            let tag = s.tags[i]
+            let on = i == s.picked
+            let name = v.style(ui.Style { font: mono(13.0), color: .Some(hex(if on { BACK } else { INK })) })
+            let about = v.style(ui.Style { font: mono(12.0), color: .Some(hex(if on { BACK } else { MUTED })) })
+            v.row("tag-$i", ui.Box { align: .Center, gap: 8.0, style: if on { picked } else { plain } }) { mut v =>
+                v.on_click(.OpenRow(i))
+                v.describe_click_label("Search for @${tag.name}")
+                one_line(mut v, "name", "${if on { ">" } else { " " }} @${tag.name}", 18.0, name)
+                v.text("count", "${tag.count}", about)
+            }
+        }
+        for i in first..s.hits.len() {
+            // More rows than any window shows.
+            if i >= first + 60 { break }
+            let hit = s.hits[i]
+            let on = i == s.picked
+            if dated {
+                let group = due_group(hit.due, s.today)
+                if i == first || due_group(s.hits[i - 1].due, s.today) != group {
+                    let quiet = v.style(ui.Style { font: mono(12.0), color: .Some(hex(if group == "late" { RED } else if group == "today" { AMBER } else { MUTED })) })
+                    let space = v.style(ui.Style { pad: ui.Insets { left: 8.0, top: 5.0, right: 8.0, bottom: 2.0 } })
+                    v.row("group-$group", ui.Box { style: space }) { mut v => v.text("words", "-- $group --", quiet) }
+                }
+            }
+            let soon = !dated || hit.due > s.today
+            let ink = if on { BACK } else if soon { MUTED } else if hit.due == s.today { AMBER } else { RED }
+            let about = v.style(ui.Style { font: mono(12.0), color: .Some(hex(ink)) })
+            // Wide windows have room for the note's title as well as the date.
+            let title = chars_of(if !dated { hit.title } else if wide < 34 { due_brief(hit.due, s.today) } else if wide < 60 { due_day(hit.due, s.today) } else { "${hit.title}, ${due_day(hit.due, s.today)}" })
+            let most = if dated { 32 } else if wide < 34 { 9 } else { 16 }
+            let label = if title.len() > most { "${text_of(title, 0, most - 1)}…" } else { text_of(title, 0, title.len()) }
+            let used = 5 + hit.mark.len() + (if title.len() > most { most } else { title.len() })
+            v.row("hit-$i", ui.Box { align: .Center, gap: 8.0, style: if on { picked } else { plain } }) { mut v =>
+                v.on_click(.OpenRow(i))
+                v.describe_click_label("Open ${hit.text} in ${hit.title}")
+                draw_line(mut v, hit, if wide > used + 8 { wide - used } else { 8 }, on)
+                v.text("note", label, about)
+            }
+        }
+    }
+}
+
+priv fn draw_settings(s: State, mut v: ui.View<Msg>) {
+    draw_find(s, mut v)
+    let found = matching_bindings(s)
+    let narrow = v.width() < NARROW
+    let list = v.style(ui.Style { pad: ui.Insets.xy(18.0, 0.0) })
+    let plain = v.style(ui.Style { hover_bg: .Some(hex(0x2a2315)), bg: .Some(hex(BACK)), pad: ui.Insets.xy(8.0, 3.0) })
+    let picked = v.style(ui.Style { bg: .Some(hex(AMBER)), hover_bg: .Some(hex(AMBER)), pad: ui.Insets.xy(8.0, 3.0) })
+    let first = first_row(s.picked)
+    v.scroll("bindings", ui.Box { h: .Fill, style: list }) { mut v =>
+        for row in first..found.len() {
+            let binding = s.bindings[found[row]]
+            let on = row == s.picked
+            let label = v.style(ui.Style { font: mono(13.0), color: .Some(hex(if on { BACK } else { INK })) })
+            // Changed keys stand out from the standard ones.
+            let ink = if on { BACK } else if binding.keys != binding.standard { AMBER } else { MUTED }
+            let keys = v.style(ui.Style { font: mono(12.0), color: .Some(hex(ink)) })
+            v.row(binding.action, ui.Box { align: .Center, gap: 8.0, style: if on { picked } else { plain } }) { mut v =>
+                v.on_click(.Record(row))
+                v.describe_click_label("Change the keys for ${binding.label}")
+                one_line(mut v, "label", "${if on { ">" } else { " " }} ${binding.label}", 18.0, label)
+                v.text("keys", if on && s.recording { "..." } else if narrow { keys_symbols(binding.keys) } else { binding.keys }, keys)
+            }
+        }
+    }
+}
+
+/// `text` with spaces after it, up to `width` characters.
+priv fn padded(text: str, width: u64) -> str {
+    let out = text.clone()
+    for _ in chars_of(text).len()..width { out.push(" ") }
+    out
+}
+
+/// The keys for the goals screen that fit, which can also be clicked.
+priv fn draw_goal_keys(s: State, mut v: ui.View<Msg>) {
+    if s.adding {
+        on_frame(mut v, "keys", if s.hint.is_empty() { "enter add" } else { s.hint }, if s.hint.is_empty() { MUTED } else { AMBER })
+        v.space()
+        if v.width() >= NARROW { on_frame(mut v, "cancel", "esc cancel", MUTED) }
+        return
+    }
+    if !s.hint.is_empty() { on_frame(mut v, "hint", s.hint, AMBER); return }
+    let wide = v.width() - 2.0 * FRAME_TEXT_X
+    word_button(mut v, "log", "space log", "Log the goal", MUTED, .LogGoal(1))
+    v.space()
+    if wide >= 300.0 { word_button(mut v, "undo", "del undo", "Take one back", MUTED, .LogGoal(-1)); v.space() }
+    if wide >= 230.0 { word_button(mut v, "notes", "enter notes", "Show the lines that mention it", MUTED, .OpenPicked); v.space() }
+    word_button(mut v, "add", "n new", "New goal", MUTED, .AddGoal)
+}
+
+/// Where a new goal is typed, with what it comes to below it.
+priv fn draw_new_goal(s: State, mut v: ui.View<Msg>) {
+    draw_find(s, mut v)
+    let about = v.style(ui.Style { font: mono(12.5), color: .Some(hex(MUTED)) })
+    let ready = v.style(ui.Style { font: mono(12.5), color: .Some(hex(AMBER)) })
+    let space = v.style(ui.Style { pad: ui.Insets { left: 40.0, top: 2.0, right: 22.0, bottom: 0.0 } })
+    v.col("about", ui.Box { h: .Fill, gap: 5.0, style: space }) { mut v =>
+        if s.query.trim().is_empty() {
+            for example in ["meditate 2/day", "gym 3/week", "socialise 4/month", "read 12 by jun 30", "launch by mar 15"] {
+                v.text(example, example, about)
+            }
+        } else {
+            let good = read_goal(s.query, s.typed_day, s.today) is .Ready(_)
+            v.text_box("preview", entry_preview(s), .Fill, .Hug, if good { ready } else { about })
+        }
+    }
+}
+
+/// Heights of a goal's row and of the two weeks below the list.
+priv const ROW_H: f32 = 24.0
+priv const DAYS_H: f32 = 76.0
+
+priv fn draw_goals(s: State, mut v: ui.View<Msg>) {
+    if s.adding { draw_new_goal(s, mut v); return }
+    v.key(.Space, ui.Mods {}, .LogGoal(1))
+    v.key(.Backspace, ui.Mods {}, .LogGoal(-1))
+    v.key(.Backspace, ui.Mods { cmd: true }, .TrashPicked)
+    v.key(.Up, ui.Mods {}, .MovePick(-1))
+    v.key(.Down, ui.Mods {}, .MovePick(1))
+    v.key(.Left, ui.Mods {}, .MoveDay(-1))
+    v.key(.Right, ui.Mods {}, .MoveDay(1))
+    v.key(.Enter, ui.Mods {}, .OpenPicked)
+    v.key(.Escape, ui.Mods {}, .Back)
+    v.key(ui.KeyIn.Char { ch: 'n' }, ui.Mods {}, .AddGoal)
+
+    let cells = ((v.width() - 52.0) / CELL).to_u64()
+    let list = v.style(ui.Style { pad: ui.Insets { left: 18.0, top: 6.0, right: 18.0, bottom: 0.0 } })
+    let plain = v.style(ui.Style { hover_bg: .Some(hex(0x2a2315)), bg: .Some(hex(BACK)), pad: ui.Insets.xy(8.0, 3.0) })
+    let picked = v.style(ui.Style { bg: .Some(hex(AMBER)), hover_bg: .Some(hex(AMBER)), pad: ui.Insets.xy(8.0, 3.0) })
+    let names: u64 = 8
+    let counts: u64 = 0
+    let dues: u64 = 0
+    for g in s.goals {
+        let (done, total) = goal_progress(g, s.today)
+        names = std.num.max(names, g.name.len())
+        counts = std.num.max(counts, "$done/$total".len())
+        dues = std.num.max(dues, goal_due(g, s.today).len())
+    }
+    // The mark, and two spaces after each column. Without room for it all, the bar goes first, then
+    // some of the space, and then the ends of long names.
+    let bars = names + 6 + counts + dues + 14 <= cells
+    let tight = names + 6 + counts + dues > cells
+    let gap = if tight { " " } else { "  " }
+    if tight && dues > 6 { dues = 6 }
+    let rest = 2 + 2 * gap.len() + counts + dues
+    if names + rest > cells { names = if cells > rest + 4 { cells - rest } else { 4 } }
+    // Small windows only have room for the list.
+    let space = v.height() - HEADER_H - FOOTER_H - 6.0
+    let show_days = space - DAYS_H >= 3.0 * ROW_H
+    let fits = std.num.max(((space - (if show_days { DAYS_H } else { 0.0 })) / ROW_H).to_u64(), 1)
+    let first = if s.picked >= fits { s.picked + 1 - fits } else { 0 }
+    v.scroll("goals", ui.Box { h: .Fill, style: list }) { mut v =>
+        for i in first..s.goals.len() {
+            let g = s.goals[i]
+            let on = i == s.picked
+            let (done, total) = goal_progress(g, s.today)
+            let met = done >= total
+            let expired = !met && is_expired(g, s.today)
+            let quiet = met || expired
+            let due = goal_due(g, s.today)
+            let name = v.style(ui.Style { font: mono(13.0), color: .Some(hex(if on { BACK } else if quiet { MUTED } else { INK })) })
+            let bar = v.style(ui.Style { font: mono(13.0), color: .Some(hex(if on { BACK } else if quiet { MUTED } else { AMBER })) })
+            let when = v.style(ui.Style { font: mono(13.0), color: .Some(hex(if on { BACK } else if expired { RED } else if !met && due == "today" { AMBER } else { MUTED })) })
+            v.row("goal-${g.name}", ui.Box { align: .Center, style: if on { picked } else { plain } }) { mut v =>
+                v.on_click(.PickGoal(i))
+                v.describe_click_label("${g.name}, $done of $total, ${if expired { "ran out" } else { "due" }} $due")
+                v.text("name", "${if on { ">" } else { " " }} ${padded(cut_cells(g.name, names), names)}$gap", name)
+                if bars { v.text("bar", "${bar_of(done, total)}  ", bar) }
+                v.text("count", "${padded("$done/$total", counts)}$gap", name)
+                v.text("due", if tight && due == "tomorrow" { "tmrw" } else { due }, when)
+            }
+        }
+    }
+    if show_days && s.picked < s.goals.len() { draw_days(s, s.goals[s.picked], cells, mut v) }
+}
+
+priv fn cut_cells(text: str, most: u64) -> str {
+    let all = chars_of(text)
+    if all.len() <= most { text.clone() } else { "${text_of(all, 0, most - 1)}…" }
+}
+
+/// The picked goal's last two weeks, with the day being logged.
+priv fn draw_days(s: State, g: Goal, cells: u64, mut v: ui.View<Msg>) {
+    let shown = std.num.min(DAYS_SHOWN, cells / 2)
+    if shown == 0 { return }
+    // Keep the chosen day in view when they don't all fit.
+    let newest = if s.goal_day >= shown { s.goal_day - shown + 1 } else { 0 }
+    let chosen = day_plus(s.today, -s.goal_day.to_i64())
+    let label = if s.goal_day == 0 { "today" } else if s.goal_day == 1 { "yesterday" } else { day_words(chosen) }
+    let title = v.style(ui.Style { font: mono(12.0), color: .Some(hex(INK)) })
+    let quiet = v.style(ui.Style { font: mono(12.0), color: .Some(hex(MUTED)) })
+    let day = v.style(ui.Style { font: mono(12.0), color: .Some(hex(AMBER)) })
+    let space = v.style(ui.Style { pad: ui.Insets { left: 26.0, top: 6.0, right: 26.0, bottom: 8.0 } })
+    v.col("days", ui.Box { gap: 5.0, style: space }) { mut v =>
+        v.row("about", ui.Box { align: .Center }) { mut v =>
+            let words = "${g.name} · ${goal_rate(g, s.today)}"
+            // Past days say how much was logged, since the row above is about now.
+            let there = if s.goal_day == 0 { move label } else { "$label ${logged_on(g, chosen)}" }
+            let room = if cells > there.len() + 4 { cells - there.len() - 2 } else { 4 }
+            v.text("words", cut_cells(words, room), title)
+            v.space()
+            v.text("day", there, if s.goal_day == 0 { quiet } else { day })
+        }
+        v.row("grid", ui.Box {}) { mut v =>
+            for i in 0..shown {
+                let back = newest + shown - 1 - i
+                let date = day_plus(s.today, -back.to_i64())
+                let on = back == s.goal_day
+                let mark = day_mark(g, date)
+                let cover = v.style(ui.Style { bg: .Some(hex(if on { AMBER } else { BACK })), hover_bg: .Some(hex(if on { AMBER } else { 0x2a2315 })) })
+                let letter = v.style(ui.Style { font: mono(12.0), color: .Some(hex(if on { BACK } else { MUTED })) })
+                let sign = v.style(ui.Style { font: mono(12.0), color: .Some(hex(if on { BACK } else if mark == "." { LINE } else { AMBER })) })
+                v.col("day-$back", ui.Box { w: .Fixed(2.0 * CELL), align: .Center, style: cover }) { mut v =>
+                    v.on_click(.PickDay(back))
+                    v.describe_click_label("${day_words(date)}, ${logged_on(g, date)} logged")
+                    v.text("letter", day_words(date)[0..1].upper(), letter)
+                    v.text("mark", mark, sign)
+                }
+            }
+        }
+    }
+}
+
+/// "sat dec 26".
+priv fn day_words(day: str) -> str {
+    let .Some(date) = note_date(day) else { return "" }
+    let number: u8 = date.day
+    "${std.time.weekday_short(std.time.weekday(date))} ${std.time.month_short(date.month)} $number".lower()
+}

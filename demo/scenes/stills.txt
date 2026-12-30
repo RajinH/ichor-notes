@@ -1,0 +1,19 @@
+size 700 560
+wait 0.4
+shot today.png
+key p cmd
+type outage
+key return
+size 700 600
+wait 0.4
+shot code.png
+size 700 460
+key d cmd shift
+wait 0.5
+shot priority.png
+key esc
+key g cmd shift
+wait 0.4
+shot goals.png
+key esc
+key t cmd

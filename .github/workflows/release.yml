@@ -1,0 +1,63 @@
+# Publishes a version tag such as v0.2.0. The steps to make one are in CONTRIBUTING.md.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    uses: ./.github/workflows/ci.yml
+
+  release:
+    needs: test
+    runs-on: macos-15
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: anomalyco/blood/.github/actions/setup-blood@v0.0.26
+      - name: Check the version and write the notes
+        run: |
+          version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' resources/Info.plist)
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::The tag is $GITHUB_REF_NAME, but Info.plist says $version"
+            exit 1
+          fi
+          mkdir -p build
+          awk -v v="$version" '/^## /{on=($2==v); next} on' CHANGELOG.md > build/notes.md
+          if ! grep -q '[^[:space:]]' build/notes.md; then
+            echo "::error::CHANGELOG.md has no section for $version"
+            exit 1
+          fi
+          cat >> build/notes.md <<'NOTES'
+
+          Needs Apple Silicon and macOS 15 or later. Ichor isn't notarized, so [approve it the first time you open it](https://github.com/RajinH/ichor-notes#opening-it-the-first-time).
+          NOTES
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - run: blood pkg fetch
+      - run: scripts/build-app.sh
+      - name: Publish
+        run: |
+          zip="Ichor-$VERSION-arm64.zip"
+          cd build
+          ditto -c -k --keepParent Ichor.app "$zip"
+          shasum -a 256 "$zip" > "$zip.sha256"
+          echo "SHA256=$(cut -d' ' -f1 "$zip.sha256")" >> "$GITHUB_ENV"
+          gh release create "$GITHUB_REF_NAME" "$zip" "$zip.sha256" --verify-tag --title "Ichor $VERSION" --notes-file notes.md
+      - name: Update the Homebrew cask
+        run: |
+          git fetch origin main
+          git checkout -B main origin/main
+          sed -i '' -e "s/^  version .*/  version \"$VERSION\"/" -e "s/^  sha256 .*/  sha256 \"$SHA256\"/" Casks/ichor.rb
+          git diff --quiet && exit 0
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m "Update the cask to $VERSION" Casks/ichor.rb
+          git push origin main

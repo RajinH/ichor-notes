@@ -1,0 +1,15 @@
+# Everything that's built, including the app, test data and demo recordings.
+/build/
+
+# Notes never belong in the repository.
+*.db
+*.db-shm
+*.db-wal
+
+.DS_Store
+__pycache__/
+*.dSYM/
+*.o
+*.dylib
+.vscode/
+.idea/

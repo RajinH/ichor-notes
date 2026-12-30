@@ -1,0 +1,38 @@
+size 640 440
+say Opens on today's note
+record
+wait 0.8
+key delete
+type # Ship Lantern 2.0
+key return
+say Markdown, styled as you type
+type > Offline maps for hikers. No heroics.
+key return
+key return
+wait 0.3
+say Type [] for a checklist
+type [] Overnight battery run, target under 8%
+key return
+say Type @ and a day for a due date
+type Reply to App Review @fri
+wait 0.9
+key return
+key return
+say Type @ and a name for a tag
+type Store screenshots with @ma
+wait 0.9
+key return
+key return
+copy https://linear.app/lantern/issue/LAN-482/tile-cache
+say ⌘K  names a pasted link after its ticket
+type Fix tile cache on low storage 
+key k cmd
+wait 1
+key up
+key up
+key up
+wait 0.3
+say ⌘Return  ticks it off
+key return cmd
+wait 1.6
+stop

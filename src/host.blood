@@ -1,0 +1,143 @@
+namespace ichor;
+
+// Space around the editor, in points. The native editor and the Blood view both use these.
+priv const HEADER_H: f32 = 46.0
+priv const FOOTER_H: f32 = 34.0
+/// Width of the header's buttons. The rest of the header drags the window.
+priv const HEADER_BUTTONS_W: f32 = 142.0
+
+/// Hotkey event ids, shared with the enum in notes_host.m.
+priv const CMD_TOGGLE: u32 = 1
+priv const CMD_SHOW: u32 = 2
+priv const CMD_HIDE: u32 = 3
+priv const CMD_EDITED: u32 = 4
+priv const CMD_NEW: u32 = 5
+priv const CMD_TODAY: u32 = 6
+priv const CMD_BROWSE: u32 = 7
+priv const CMD_EXPORT: u32 = 8
+priv const CMD_FOCUS: u32 = 9
+priv const CMD_SETTINGS: u32 = 10
+priv const CMD_CAPTURED: u32 = 11
+priv const CMD_OLDER: u32 = 12
+priv const CMD_NEWER: u32 = 13
+priv const CMD_SEARCH: u32 = 14
+priv const CMD_TAGGED: u32 = 15
+priv const CMD_PRIORITY: u32 = 16
+priv const CMD_CLOCK: u32 = 17
+priv const CMD_GOALS: u32 = 18
+priv const CMD_TAG_STARTED: u32 = 19
+priv const CMD_TAG_TYPED: u32 = 20
+
+extern service NotesHost {
+    fn attach(host: u64, top: f32, bottom: f32, buttons: f32) -> u32 = "ichor_notes_attach"
+    fn detach() = "ichor_notes_detach"
+    fn set_text(text: [u8]) = "ichor_notes_set_text"
+    fn text(mut out: [u8]) -> u64 = "ichor_notes_text"
+    fn show_editor(visible: u32) = "ichor_notes_show_editor"
+    fn go_to(line: u64) = "ichor_notes_go_to"
+    fn visible() -> u32 = "ichor_notes_visible"
+    fn show() = "ichor_notes_show"
+    fn hide() = "ichor_notes_hide"
+    fn focused() -> u32 = "ichor_notes_focused"
+    fn start_focus() = "ichor_notes_start_focus"
+    fn end_focus() = "ichor_notes_end_focus"
+    fn record() = "ichor_notes_record"
+    fn captured(mut out: [u8]) -> u64 = "ichor_notes_captured"
+    /// The day that `typed` means, as in the due date calendar. Nothing if it isn't one.
+    fn read_day(typed: [u8], mut out: [u8]) -> u64 = "ichor_notes_read_day"
+    /// What's typed after the "@" at the caret.
+    fn tag_typed(mut out: [u8]) -> u64 = "ichor_notes_tag_typed"
+    /// Shows tags, one on each line, unless something else has been typed since `typed`.
+    fn suggest(typed: [u8], tags: [u8]) = "ichor_notes_suggest"
+    fn unbind_all() = "ichor_notes_unbind_all"
+    /// `mods` adds up 1 for command, 2 for shift, 4 for option and 8 for control.
+    fn bind(slot: u32, key: [u8], mods: u32, key_code: u32) -> u32 = "ichor_notes_bind"
+    fn trash(name: [u8], text: [u8]) -> u32 = "ichor_notes_trash"
+    fn reveal(path: [u8]) = "ichor_notes_reveal"
+    fn alert(title: [u8], detail: [u8]) = "ichor_notes_alert"
+}
+
+priv fn editor_text() -> str needs { NotesHost } {
+    let bytes: Vec<u8> = Vec.filled(4096, 0u8)
+    loop {
+        let n = NotesHost.text(mut bytes[..])
+        if n <= bytes.len() { return std.text.from_utf8_lossy(bytes[0..n]) }
+        bytes = Vec.filled(n, 0u8)
+    }
+}
+
+priv fn captured_keys() -> str needs { NotesHost } {
+    let bytes: [u8; 64] = [0u8; 64]
+    let n = NotesHost.captured(mut bytes[..])
+    if n > bytes.len() { "" } else { std.text.from_utf8_lossy(bytes[0..n]) }
+}
+
+priv fn typed_day(typed: str) -> str needs { NotesHost } {
+    let bytes: [u8; 10] = [0u8; 10]
+    let n = NotesHost.read_day(typed, mut bytes[..])
+    if n > bytes.len() { "" } else { std.text.from_utf8_lossy(bytes[0..n]) }
+}
+
+/// Suggests tags for what's being typed. The notes are only read when `started`.
+priv fn suggest_tags(mut s: State, started: bool) needs { NotesHost, std.sys.Clock } {
+    let bytes: [u8; 256] = [0u8; 256]
+    let n = NotesHost.tag_typed(mut bytes[..])
+    if n > bytes.len() { return }
+    let typed = std.text.from_utf8_lossy(bytes[0..n])
+    if started { s.known = known_tags(s, editor_text(), typed, now_ms()) }
+    let names = ""
+    for name in suggested_tags(s.known, typed) {
+        if !names.is_empty() { names.push("\n") }
+        names.push(name)
+    }
+    NotesHost.suggest(typed, names)
+}
+
+priv fn bind_all(mut s: State) needs { NotesHost } {
+    NotesHost.unbind_all()
+    for i in 0..s.bindings.len() {
+        let .Some(k) = parse_keys(s.bindings[i].keys) else { continue }
+        let mods: u32 = 0
+        if k.mods.cmd { mods += 1 }
+        if k.mods.shift { mods += 2 }
+        if k.mods.opt { mods += 4 }
+        if k.mods.ctrl { mods += 8 }
+        if NotesHost.bind(i.to_u32(), k.key, mods, key_code(k.key) ?? 0) == 0 {
+            s.notice = "macOS won’t give Ichor ${s.bindings[i].keys}. Pick other keys in settings."
+        }
+    }
+}
+
+priv fn run_host_calls(mut s: State, calls: Vec<HostCall>) needs { NotesHost, Sqlite, std.sys.Clock } {
+    for call in calls {
+        match call {
+            .SetText => NotesHost.set_text(s.text)
+            .FocusEditor => NotesHost.show_editor(1)
+            .GoTo(line) => NotesHost.go_to(line)
+            .HideEditor => NotesHost.show_editor(0)
+            .Record => NotesHost.record()
+            .Bind => bind_all(mut s)
+            .Reveal(path) => NotesHost.reveal(path)
+            .Trash { name, text } => {
+                let deleted: Result<(), StoreError> = try {
+                    if NotesHost.trash("$name.md", text) == 0 { fail StoreError {} }
+                    delete_note(s.db, name)?
+                }
+                if deleted is .Err(_) {
+                    s.notice = "Couldn’t move that note to the Trash."
+                    restore_notes(mut s)
+                }
+            }
+        }
+    }
+}
+
+/// Puts a note that couldn't be deleted back in the list, and in the editor if it was open.
+priv fn restore_notes(mut s: State) needs { NotesHost, Sqlite, std.sys.Clock } {
+    let notes: Result<Vec<Note>, StoreError> = try { stored_notes(s.db)? }
+    let .Ok(found) = move notes else { return }
+    s.notes = move found
+    let name = s.current.clone()
+    open_note(mut s, name)
+    NotesHost.set_text(s.text)
+}

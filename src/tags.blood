@@ -1,0 +1,88 @@
+namespace ichor;
+
+// Suggestions for a tag being typed: the ones used most, and most recently, that match.
+
+/// A tag in use, or a goal.
+priv struct KnownTag {
+    /// Lowercase, without the "@".
+    priv name: str
+    /// Every line with the tag adds a share: 1,000 when its note was edited today, half that after
+    /// a week, a third after two and so on.
+    priv use_score: i64
+}
+
+priv const MOST_SUGGESTIONS: u64 = 6
+priv const DAY_MS: i64 = 86_400_000
+
+priv fn use_share(edited_at: i64, now: i64) -> i64 {
+    let days = if now > edited_at { (now - edited_at) / DAY_MS } else { 0 }
+    7000 / (7 + days)
+}
+
+/// Hands each line with an "@" to `each`, leaving out code blocks.
+priv fn tagged_lines(text: str, each: |str| -> () from { each }) {
+    let fenced = false
+    for line in std.text.lines(text) {
+        if line.starts_with("```") { fenced = !fenced; continue }
+        if !fenced && line.contains("@") { each(line) }
+    }
+}
+
+/// `places` is where each name is in `tags`.
+priv fn add_use(mut tags: Vec<KnownTag>, mut places: std.Map<str, u64>, name: str, share: i64) {
+    if places.lookup(name) is .Some(at) { tags[at].use_score += share; return }
+    places.insert(name.clone(), tags.len())
+    tags.push(KnownTag { name: name.clone(), use_score: share })
+}
+
+/// Every tag in the notes, and the goals, which count as a use today. `text` is what's in the
+/// editor, where `typed` is the unfinished tag at the caret.
+priv fn known_tags(s: State, text: str, typed: str, now: i64) -> Vec<KnownTag> {
+    let tags: Vec<KnownTag> = []
+    let places: std.Map<str, u64> = std.Map.new()
+    let saved = note_index(s, s.current)
+    let from: i64 = if saved is .Some(_) { 0 } else { -1 }
+    for i in from..s.notes.len().to_i64() {
+        let here = i < 0 || saved == .Some(i.to_u64())
+        let share = if here { use_share(now, now) } else { use_share(s.notes[i.to_u64()].edited_at, now) }
+        tagged_lines(if here { text } else { s.notes[i.to_u64()].text }) { line =>
+            let words = folded(without_links(line))
+            for (start, end) in tags_at(words) { add_use(mut tags, mut places, text_of(words, start + 1, end), share) }
+        }
+    }
+    let unfinished = text_of(folded(typed), 0, chars_of(typed).len())
+    if places.lookup(unfinished) is .Some(at) { tags[at].use_score -= use_share(now, now) }
+    for g in s.goals { add_use(mut tags, mut places, g.name, use_share(now, now)) }
+    let used: Vec<KnownTag> = []
+    for tag in tags { if tag.use_score > 0 { used.push(tag.clone()) } }
+    used
+}
+
+@derive(Copy)
+priv struct Ranked {
+    priv at: u64
+    priv score: i64
+}
+
+/// The tags that match what's typed after the "@", best first. The exact tag comes first, then the
+/// ones that start with it, then looser matches. How much they're used settles the order within
+/// each, and between loose matches that are equally close.
+priv fn suggested_tags(tags: Vec<KnownTag>, typed: str) -> Vec<str> {
+    let wanted = folded(typed)
+    let found: Vec<Ranked> = []
+    for i in 0..tags.len() {
+        if wanted.is_empty() { found.push(Ranked { at: i, score: 0 }); continue }
+        let name = folded(tags[i].name)
+        let .Some(m) = fuzzy(name, wanted) else { continue }
+        let starts = m.marks[0] == 0 && m.marks[m.marks.len() - 1] == m.marks.len() - 1
+        found.push(Ranked { at: i, score: if !starts { m.score } else if name.len() == wanted.len() { 2_000_000 } else { 1_000_000 } })
+    }
+    std.slice.sort_by(mut found[..], |a, b| {
+        if a.score != b.score { b.score.cmp(a.score) }
+        else if tags[a.at].use_score != tags[b.at].use_score { tags[b.at].use_score.cmp(tags[a.at].use_score) }
+        else { tags[a.at].name.cmp(tags[b.at].name) }
+    })
+    let names: Vec<str> = []
+    for f in found { if names.len() < MOST_SUGGESTIONS { names.push(tags[f.at].name.clone()) } }
+    names
+}

@@ -1,0 +1,455 @@
+namespace ichor;
+
+@derive(Eq)
+priv enum Msg {
+    Toggle
+    Show
+    Hide
+    /// The editor's text changed.
+    Edited
+    New
+    Today
+    Browse
+    SearchAll
+    /// Everything that's due, soonest first.
+    Priority
+    /// A tag was clicked in the editor. It's in `State.captured`.
+    Tagged
+    /// An "@" was typed in the editor, or more letters after one.
+    TagStarted
+    TagTyped
+    /// Step through the notes in the order the list shows them.
+    Older
+    Newer
+    Back
+    Search(str)
+    MovePick(i64)
+    OpenPicked
+    Open(str)
+    /// A row of the search.
+    OpenRow(u64)
+    TrashPicked
+    Trash(str)
+    Export
+    Focus
+    Settings
+    Goals
+    /// Type a new goal.
+    AddGoal
+    PickGoal(u64)
+    /// Log the picked goal once more, or once less.
+    LogGoal(i64)
+    /// Move the day being logged, or pick one by how many days back it is.
+    MoveDay(i64)
+    PickDay(u64)
+    /// The minute changed.
+    Clock
+    /// Wait for new keys for the binding on this row.
+    Record(u64)
+    /// Keys were pressed while waiting, or Escape.
+    Captured
+    RetrySave
+    PollReload
+}
+
+priv fn search_field() -> ui.Id { ui.key("screen").child("root").child("find").child("search") }
+
+priv fn back_to_note(mut s: State, mut calls: Vec<HostCall>) {
+    s.screen = .Note
+    s.query = ""
+    s.picked = 0
+    s.hint = ""
+    s.hits = []
+    s.tags = []
+    s.adding = false
+    calls.push(.FocusEditor)
+}
+
+/// Opens `name`, unless the note on screen couldn't be saved.
+priv fn switch_to(mut s: State, name: str, mut calls: Vec<HostCall>) {
+    if s.save_error { return }
+    open_note(mut s, name)
+    calls.push(.SetText)
+    back_to_note(mut s, mut calls)
+}
+
+/// Shows the list, search or settings, or goes back to the note if it's already showing.
+priv fn show_screen(mut s: State, screen: Screen, mut cmds: ui.Cmds<Msg>, mut calls: Vec<HostCall>)
+    needs { Sqlite, std.sys.Clock }
+{
+    if s.screen == screen { back_to_note(mut s, mut calls); return }
+    s.screen = screen
+    s.query = ""
+    s.picked = 0
+    s.hint = ""
+    s.adding = false
+    if screen == .Search || screen == .Goals { refresh_goals(mut s) }
+    if screen == .Search { refresh_search(mut s) }
+    calls.push(.HideEditor)
+    if screen != .Goals { cmds.focus(search_field()); return }
+    s.goal_day = 0
+    if s.goals.is_empty() { start_adding(mut s, mut cmds) } else { cmds.focus(ui.Id.none()) }
+}
+
+priv fn start_adding(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    s.adding = true
+    s.query = ""
+    s.typed_day = ""
+    s.hint = ""
+    cmds.focus(search_field())
+}
+
+/// Lists every line that mentions the picked goal.
+priv fn goal_notes(mut s: State, mut cmds: ui.Cmds<Msg>, mut calls: Vec<HostCall>) needs { Sqlite, std.sys.Clock } {
+    if s.picked >= s.goals.len() { return }
+    let tag = "@${s.goals[s.picked].name}"
+    if search_notes(s.notes, tag, s.today).is_empty() { s.hint = "no note mentions $tag yet"; return }
+    show_screen(mut s, .Search, mut cmds, mut calls)
+    s.query = move tag
+    refresh_search(mut s)
+}
+
+/// Opens the note `by` places further down the list. Today's note counts even before it's saved.
+priv fn step_note(mut s: State, by: i64, mut calls: Vec<HostCall>) {
+    let at = match note_index(s, s.current) { .Some(i) => i.to_i64(), .None => -1 }
+    let next = at + by
+    if next >= 0 && next < s.notes.len().to_i64() {
+        let name = s.notes[next.to_u64()].name.clone()
+        switch_to(mut s, name, mut calls)
+    } else if next == -1 && note_index(s, s.today) is .None {
+        let name = s.today.clone()
+        switch_to(mut s, name, mut calls)
+    }
+}
+
+priv fn row_count(s: State) -> u64 {
+    match s.screen {
+        .Settings => matching_bindings(s).len()
+        .Search => s.hits.len() + s.tags.len()
+        .Goals => s.goals.len()
+        .List | .Note => matching(s).len()
+    }
+}
+
+/// Opens the note at the picked line, or searches for the picked tag.
+priv fn open_row(mut s: State, row: u64, mut cmds: ui.Cmds<Msg>, mut calls: Vec<HostCall>)
+    needs { Sqlite, std.sys.Clock }
+{
+    if row < s.tags.len() {
+        s.query = "@${s.tags[row].name}"
+        s.picked = 0
+        refresh_search(mut s)
+        cmds.focus(search_field())
+    } else if row < s.hits.len() && s.hits[row].goal {
+        let name = s.hits[row].text.clone()
+        show_screen(mut s, .Goals, mut cmds, mut calls)
+        s.picked = goal_index(s.goals, name) ?? 0
+    } else if row < s.hits.len() {
+        let name = s.hits[row].note.clone()
+        let line = s.hits[row].line
+        if name == s.current { back_to_note(mut s, mut calls) }
+        else if s.save_error { return }
+        else { switch_to(mut s, name, mut calls) }
+        calls.push(.GoTo(line))
+    }
+}
+
+priv fn record(mut s: State, mut calls: Vec<HostCall>) {
+    if picked_binding(s) is .None { return }
+    s.recording = true
+    s.hint = ""
+    calls.push(.Record)
+}
+
+priv fn trash(mut s: State, name: str, mut calls: Vec<HostCall>) {
+    let .Some(at) = note_index(s, name) else { return }
+    let note = s.notes.remove(at) ?? return
+    calls.push(.Trash { name: name.clone(), text: note.text.clone() })
+    let left = matching(s).len()
+    if s.picked >= left { s.picked = if left == 0 { 0 } else { left - 1 } }
+    if name == s.current {
+        let today = s.today.clone()
+        open_note(mut s, today)
+        calls.push(.SetText)
+    }
+}
+
+/// Writes everything to a new folder and shows it in Finder.
+priv fn export_notes(mut s: State, mut calls: Vec<HostCall>) needs { Sqlite, std.sys.Fs, std.sys.Clock } {
+    if s.save_error { return }
+    let folder = std.path.join(std.path.join(s.directory, "exports"), local_text(std.sys.Clock.wall(), "%Y-%m-%d %H.%M.%S"))
+    s.notice = ""
+    export_all(s.db, folder) catch {
+        StoreError {} => s.notice = "Couldn’t export your notes."
+        std.sys.IoError { .. } => s.notice = "Couldn’t export your notes."
+    }
+    if !s.notice.is_empty() { return }
+    calls.push(.Reveal(move folder))
+}
+
+/// Brings the date up to now. Goals start over with it.
+priv fn next_day(mut s: State) needs { Sqlite, std.sys.Clock } {
+    let today = today_name()
+    if today == s.today { return }
+    s.today = move today
+    s.goal_day = 0
+    if s.screen == .Goals { refresh_goals(mut s) }
+}
+
+/// `s.text` already holds what's in the editor.
+priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>, mut calls: Vec<HostCall>)
+    needs { Sqlite, std.sys.Fs, std.sys.Clock }
+{
+    save_current(mut s)
+    // Anything that happens while settings waits for keys ends the wait.
+    let waiting = s.recording
+    if waiting {
+        s.recording = false
+        s.hint = ""
+        calls.push(.Bind)
+    }
+    match move msg {
+        .Show => {
+            let was_today = s.follow_today
+            next_day(mut s)
+            if was_today && s.current != s.today && !s.save_error {
+                let name = s.today.clone()
+                open_note(mut s, name)
+                calls.push(.SetText)
+            }
+        }
+        .New => {
+            let name = new_note_name(s)
+            switch_to(mut s, name, mut calls)
+        }
+        .Today => {
+            s.today = today_name()
+            let name = s.today.clone()
+            switch_to(mut s, name, mut calls)
+        }
+        .Browse => {
+            s.today = today_name()
+            show_screen(mut s, .List, mut cmds, mut calls)
+        }
+        .SearchAll => {
+            s.today = today_name()
+            show_screen(mut s, .Search, mut cmds, mut calls)
+        }
+        .Priority => {
+            s.today = today_name()
+            if s.screen == .Search && s.query.trim() == DUE_FILTER { back_to_note(mut s, mut calls) }
+            else {
+                if s.screen != .Search { show_screen(mut s, .Search, mut cmds, mut calls) }
+                // The space lets typing narrow it down straight away.
+                s.query = "$DUE_FILTER "
+                s.picked = 0
+                refresh_search(mut s)
+                cmds.focus(search_field())
+            }
+        }
+        .Tagged => {
+            s.today = today_name()
+            if s.screen != .Search { show_screen(mut s, .Search, mut cmds, mut calls) }
+            s.query = s.captured.clone()
+            refresh_search(mut s)
+        }
+        .Settings => show_screen(mut s, .Settings, mut cmds, mut calls)
+        .Goals => {
+            s.today = today_name()
+            show_screen(mut s, .Goals, mut cmds, mut calls)
+        }
+        .AddGoal if s.screen == .Goals => start_adding(mut s, mut cmds)
+        .AddGoal => {}
+        .PickGoal(row) => { s.picked = row; s.hint = "" }
+        .LogGoal(by) => log_goal(mut s, by)
+        .MoveDay(by) => {
+            let back = s.goal_day.to_i64() - by
+            if back >= 0 && back < DAYS_SHOWN.to_i64() { s.goal_day = back.to_u64() }
+            s.hint = ""
+        }
+        .PickDay(back) => s.goal_day = back
+        .Older => step_note(mut s, 1, mut calls)
+        .Newer => step_note(mut s, -1, mut calls)
+        .Back if s.screen == .Goals && s.adding && !s.goals.is_empty() => {
+            s.adding = false
+            s.query = ""
+            s.hint = ""
+            cmds.focus(ui.Id.none())
+        }
+        .Back => back_to_note(mut s, mut calls)
+        .Search(text) => {
+            s.query = move text
+            // It stays on the same goal while a new one is typed.
+            if s.screen != .Goals { s.picked = 0 }
+            if s.screen == .Search { refresh_search(mut s) }
+        }
+        .MovePick(by) => {
+            let last = row_count(s).to_i64() - 1
+            let next = s.picked.to_i64() + by
+            if next >= 0 && next <= last { s.picked = next.to_u64() }
+            if s.screen == .Goals { s.hint = "" }
+        }
+        .OpenPicked if s.screen == .Settings => record(mut s, mut calls)
+        .OpenPicked if s.screen == .Search => {
+            let row = s.picked
+            open_row(mut s, row, mut cmds, mut calls)
+        }
+        .OpenPicked if s.screen == .Goals && s.adding => {
+            add_goal(mut s)
+            if !s.adding { cmds.focus(ui.Id.none()) }
+        }
+        .OpenPicked if s.screen == .Goals => goal_notes(mut s, mut cmds, mut calls)
+        .OpenRow(row) => open_row(mut s, row, mut cmds, mut calls)
+        .OpenPicked => {
+            let found = matching(s)
+            if s.picked < found.len() {
+                let name = s.notes[found[s.picked]].name.clone()
+                switch_to(mut s, name, mut calls)
+            }
+        }
+        .Open(name) => switch_to(mut s, name, mut calls)
+        .TrashPicked if s.screen == .Settings => {
+            if picked_binding(s) is .Some(at) {
+                let standard = s.bindings[at].standard.clone()
+                rebind(mut s, at, standard)
+                calls.push(.Bind)
+            }
+        }
+        .TrashPicked if s.screen == .Search || s.adding => {}
+        .TrashPicked if s.screen == .Goals => {
+            archive_goal(mut s)
+            if s.goals.is_empty() {
+                let gone = s.hint.clone()
+                start_adding(mut s, mut cmds)
+                s.hint = move gone
+            }
+        }
+        .TrashPicked => {
+            let found = matching(s)
+            if s.picked < found.len() {
+                let name = s.notes[found[s.picked]].name.clone()
+                trash(mut s, name, mut calls)
+            }
+        }
+        .Trash(name) => { trash(mut s, name, mut calls); cmds.focus(search_field()) }
+        .Export => export_notes(mut s, mut calls)
+        .Record(row) => {
+            s.picked = row
+            record(mut s, mut calls)
+            cmds.focus(search_field())
+        }
+        .Captured => {
+            if waiting && !s.captured.is_empty() {
+                if picked_binding(s) is .Some(at) {
+                    let keys = s.captured.clone()
+                    rebind(mut s, at, keys)
+                    if !s.query.is_empty() { s.query = ""; s.picked = at }
+                }
+            }
+            cmds.focus(search_field())
+        }
+        .Toggle | .Focus | .Hide | .Clock | .TagStarted | .TagTyped | .Edited | .RetrySave | .PollReload => {}
+    }
+}
+
+/// Updates the notes, then the window.
+priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>)
+    needs { Sqlite, std.sys.Fs, std.sys.Clock, NotesHost }
+{
+    // These come between key presses, and the note is saved soon enough anyway.
+    if msg is .TagStarted | .TagTyped { suggest_tags(mut s, msg is .TagStarted); return }
+    // Not something the person did, so it leaves everything else alone.
+    s.clock = clock_now()
+    if msg is .Clock {
+        if s.screen == .Goals { next_day(mut s) }
+        return
+    }
+    s.text = editor_text()
+    if msg is .Captured | .Tagged { s.captured = captured_keys() }
+    if s.adding && msg is .Search(typed) {
+        let (_, date) = split_date(typed)
+        s.typed_day = typed_day(date)
+    }
+    let shown = NotesHost.visible() != 0
+    let show = msg is .Show || (msg is .Toggle && !shown) || (!shown && (msg is .New | .Today | .Browse | .SearchAll | .Priority | .Goals | .Focus | .Settings))
+    let hide = msg is .Hide || (msg is .Toggle && shown)
+    let focus = msg is .Focus
+    let calls: Vec<HostCall> = []
+    if show { update(mut s, .Show, mut cmds, mut calls) }
+    update(mut s, move msg, mut cmds, mut calls)
+    run_host_calls(mut s, calls)
+    if focus {
+        if NotesHost.focused() != 0 { NotesHost.end_focus() } else { NotesHost.start_focus() }
+    } else if show { NotesHost.show() } else if hide { NotesHost.hide() }
+    s.focused = NotesHost.focused() != 0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, ui.WindowHost, LiveHost, NotesHost, Sqlite } {
+        let live_dir = std.sys.Env.var("ICHOR_LIVE_DIR") ?? ""
+        let live = !live_dir.is_empty() && LiveHost.start(live_dir) != 0
+        if live { LiveHost.poll() }
+        defer { if live { LiveHost.stop() } }
+
+        let directory = data_directory()
+        let opened: Option<State> = try {
+            if directory.is_empty() { fail StoreError {} }
+            std.sys.Fs.make_dir_all(directory)?
+            let db = open_store(std.path.join(directory, "ichor.db"))?
+            load(directory, db)?
+        }
+        // Typing into a window that can't save would lose the words, so there's no window.
+        let .Some(s) = move opened else {
+            NotesHost.alert("Ichor couldn’t open your notes",
+                "Nothing was changed. The notes are in $directory. The disk may be full, or a newer version of Ichor may have saved them.")
+            return 2
+        }
+        defer Sqlite.close(s.db)
+        s.bindings = default_bindings()
+        if live {
+            // A live session can run beside the regular app, so it gets global keys of its own.
+            s.bindings[BIND_TOGGLE].keys = "ctrl+opt+shift+n"
+            s.bindings[BIND_FOCUS].keys = "ctrl+opt+shift+f"
+        }
+        let trouble = load_bindings(mut s.bindings, s.directory)
+        if !trouble.is_empty() { s.notice = move trouble }
+
+        let window = ui.Window.open(400.0, 480.0, "Ichor", .Dark,
+            ui.SurfaceMode.FloatingPanel { start_hidden: true, focus: .Activating, min_w_pt: 320.0, min_h_pt: 240.0 })
+        if !window.is_open() { return 2 }
+        defer window.close()
+        let _ = window.set_dock_icon_visible(false)
+
+        if NotesHost.attach(window.host_handle(), HEADER_H, FOOTER_H, HEADER_BUTTONS_W) == 0 { return 2 }
+        defer NotesHost.detach()
+        s.clock = clock_now()
+        bind_all(mut s)
+        NotesHost.set_text(s.text)
+        NotesHost.show()
+
+        let scene = ui.Scene.new<Msg>(400.0, 480.0)
+        if live {
+            ui.dispatch_with(mut scene, mut s, .PollReload, draw) { mut _s, move _msg, move cmds =>
+                cmds.after(std.time.millis(250), .PollReload)
+                move cmds
+            }
+            scene.invalidate()
+        }
+        // Input wakes the loop at once. The wait only bounds how long an idle app sleeps.
+        window.run_with(mut scene, mut s, if live { 100 } else { 1000 },
+            |s, mut v| {
+                if live { draw_live(s, mut v) }
+                else { draw(s, mut v) }
+            }
+        ) { mut s, move msg, move cmds =>
+            if msg is .PollReload {
+                LiveHost.poll()
+                cmds.after(std.time.millis(250), .PollReload)
+            } else { handle(mut s, move msg, mut cmds) }
+            move cmds
+        }
+        s.text = editor_text()
+        save_current(mut s)
+        if s.save_error { 1 } else { 0 }
+    }
+}

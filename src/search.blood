@@ -1,0 +1,408 @@
+namespace ichor;
+
+// Fuzzy search over every line of every note, and "@name" tags.
+
+/// A line that matches the search.
+priv struct Hit {
+    /// The note's name, and its title as the list shows it.
+    priv note: str
+    priv title: str
+    /// Counted from 0.
+    priv line: u64
+    /// The line's words, without markers or link addresses.
+    priv text: str
+    /// Which characters of `text` matched.
+    priv marks: Vec<u64> = []
+    /// Its checkbox: "[ ] ", "[x] " or nothing.
+    priv mark: str = ""
+    priv score: i64 = 0
+    /// Its due date, when the search is for due dates.
+    priv due: str = ""
+    /// It's a goal, and `text` is its name.
+    priv goal: bool = false
+}
+
+priv struct Tag {
+    /// Lowercase, without the "@".
+    priv name: str
+    /// How many lines have it.
+    priv count: u64
+}
+
+priv const AT: u32 = '@'
+priv const OPEN: u32 = '('
+priv const UNDERSCORE: u32 = '_'
+priv const HYPHEN: u32 = '-'
+
+priv const MOST_HITS: u64 = 200
+
+priv fn chars_of(text: str) -> Vec<std.text.Char> {
+    let out: Vec<std.text.Char> = []
+    let at: u64 = 0
+    while at < text.len() {
+        let next = text.decode_char(at)
+        out.push(next.c)
+        at += if next.len == 0 { 1 } else { next.len }
+    }
+    out
+}
+
+/// Characters to compare, ignoring case.
+priv fn folded(text: str) -> Vec<std.text.Char> {
+    let out = chars_of(text)
+    for i in 0..out.len() {
+        let c = out[i]
+        out[i] = if c < 128 { if c >= 'A' && c <= 'Z' { std.text.Char(c + 32) } else { c } } else { std.text.fold_char(c) }
+    }
+    out
+}
+
+priv fn in_word(c: std.text.Char) -> bool {
+    if c < 128 { (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') } else { std.text.is_alphanumeric(c) }
+}
+
+priv struct Match {
+    priv score: i64
+    priv marks: Vec<u64>
+}
+
+priv const NO_MATCH: i64 = -1_000_000
+
+/// Finds `term` in `text`. The best match is the exact words. Otherwise its letters have to appear
+/// in order, starting at the start of a word, and skip ahead only within a word or to the start of
+/// another: "chkt" and "cr" both find "Checkout rework".
+priv fn fuzzy(text: Vec<std.text.Char>, term: Vec<std.text.Char>) -> Option<Match> {
+    let n = text.len()
+    let m = term.len()
+    if m == 0 || m > n { return .None }
+    // Most lines stop here.
+    let seen: u64 = 0
+    for i in 0..n { if seen < m && text[i] == term[seen] { seen += 1 } }
+    if seen < m { return .None }
+
+    let best_at: Option<u64> = .None
+    for at in 0..n - m + 1 {
+        let same: u64 = 0
+        while same < m && text[at + same] == term[same] { same += 1 }
+        if same < m { continue }
+        if at == 0 || !in_word(text[at - 1]) { best_at = .Some(at); break }
+        if best_at is .None { best_at = .Some(at) }
+    }
+    if best_at is .Some(at) {
+        let marks: Vec<u64> = []
+        for i in 0..m { marks.push(at + i) }
+        let start = at == 0 || !in_word(text[at - 1])
+        return .Some(Match { score: m.to_i64() * 8 + (if start { 20 } else { 8 }), marks: move marks })
+    }
+
+    // scores[j] is the best match of the letters so far that ends at j. `from` remembers the way.
+    let from: Vec<u64> = Vec.filled(m * n, 0u64)
+    let scores: Vec<i64> = Vec.filled(n, NO_MATCH)
+    for j in 0..n { if text[j] == term[0] && (j == 0 || !in_word(text[j - 1])) { scores[j] = 10 } }
+    for i in 1..m {
+        let next: Vec<i64> = Vec.filled(n, NO_MATCH)
+        // The best place to come from anywhere earlier, and from earlier in the same word.
+        let (any, any_at) = (NO_MATCH, 0u64)
+        let (near, near_at) = (NO_MATCH, 0u64)
+        for j in 1..n {
+            let before = scores[j - 1]
+            if before > any { any = before; any_at = j - 1 }
+            if !in_word(text[j - 1]) { near = NO_MATCH } else if before > near { near = before; near_at = j - 1 }
+            if text[j] != term[i] { continue }
+            let (score, at) = (NO_MATCH, 0u64)
+            if before > NO_MATCH { score = before + 8; at = j - 1 }
+            if near > NO_MATCH && near - 2 > score { score = near - 2; at = near_at }
+            if !in_word(text[j - 1]) && any > NO_MATCH && any - 3 > score { score = any - 3; at = any_at }
+            next[j] = score
+            from[i * n + j] = at
+        }
+        scores = move next
+    }
+    let (best, end) = (NO_MATCH, 0u64)
+    for j in 0..n { if scores[j] > best { best = scores[j]; end = j } }
+    if best == NO_MATCH { return .None }
+    let marks: Vec<u64> = Vec.filled(m, 0u64)
+    let at = end
+    for back in 0..m {
+        let i = m - 1 - back
+        marks[i] = at
+        at = from[i * n + at]
+    }
+    .Some(Match { score: best, marks: move marks })
+}
+
+/// Where each "@name" on a line starts and ends. A tag starts with a letter, so dates aren't tags,
+/// and neither is the "@" in an email address. The pattern matches `kTag` in notes_host.m.
+priv fn tags_at(text: Vec<std.text.Char>) -> Vec<(u64, u64)> {
+    let found: Vec<(u64, u64)> = []
+    let at: u64 = 0
+    while at + 1 < text.len() {
+        if text[at] != AT || !std.text.is_alphabetic(text[at + 1])
+            || (at > 0 && !std.text.is_whitespace(text[at - 1]) && text[at - 1] != OPEN) { at += 1; continue }
+        let end = at + 1
+        while end < text.len() && (std.text.is_alphanumeric(text[end]) || text[end] == UNDERSCORE || text[end] == HYPHEN) { end += 1 }
+        found.push((at, end))
+        at = end
+    }
+    found
+}
+
+priv fn text_of(chars: Vec<std.text.Char>, from: u64, to: u64) -> str {
+    let out = ""
+    for i in from..to { std.text.push_char(mut out, chars[i]) }
+    out
+}
+
+/// The tag or due date on a line that starts with `term`, which includes the "@".
+priv fn find_tag(text: Vec<std.text.Char>, line: str, term: str, today: str) -> Option<Match> {
+    let wanted = folded(term)
+    let marks: Vec<u64> = []
+    for (from, to) in tags_at(text) {
+        if to - from < wanted.len() { continue }
+        let same = true
+        for i in 0..wanted.len() { if text[from + i] != wanted[i] { same = false } }
+        if !same { continue }
+        for i in 0..wanted.len() { marks.push(from + i) }
+        return .Some(Match { score: if to - from == wanted.len() { 60 } else { 40 }, marks: move marks })
+    }
+    // "@today" and "@late" find what's due, and "@2027-01" finds dates.
+    if term.len() > 1 && due_in(line) is .Some(day) {
+        let dated = "@$day"
+        if dated.starts_with(term) || (due_label(day, today).starts_with(term) && !is_done(line)) {
+            let look = folded(dated)
+            if fuzzy(text, look) is .Some(m) { return .Some(m) }
+        }
+    }
+    .None
+}
+
+priv fn is_done(line: str) -> bool {
+    let item = line.trim()
+    item.starts_with("- [x]") || item.starts_with("- [X]")
+}
+
+priv const DUE_FILTER: str = "@due"
+
+/// Whether the line's due date passes a filter such as "@late". `.None` if `term` isn't a filter.
+/// Finished tasks never pass.
+priv fn due_filter(term: str, line: str, today: str) -> Option<bool> {
+    if !is_filter(term) { return .None }
+    let .Some(day) = due_in(line) else { return .Some(false) }
+    if is_done(line) { return .Some(false) }
+    let days = days_until(day, today)
+    .Some(match term {
+        "@late" => days < 0
+        "@today" => days == 0
+        "@week" => days >= 0 && days < 7
+        _ => true
+    })
+}
+
+priv fn is_filter(term: str) -> bool { term == DUE_FILTER || term == "@late" || term == "@today" || term == "@week" }
+
+/// Whether the search asks for due dates, which puts the results in date order.
+priv fn by_date(query: str) -> bool {
+    for term in search_terms(query) { if is_filter(term.text) { return true } }
+    false
+}
+
+priv fn days_until(day: str, today: str) -> i64 {
+    let .Some(date) = note_date(day) else { return 0 }
+    let .Some(now) = note_date(today) else { return 0 }
+    std.time.days_from_civil(date) - std.time.days_from_civil(now)
+}
+
+/// The heading a due date goes under.
+priv fn due_group(day: str, today: str) -> str {
+    let days = days_until(day, today)
+    if days < 0 { "late" } else if days == 0 { "today" } else if days < 7 { "next 7 days" } else { "later" }
+}
+
+/// "today", "tomorrow", "fri jan 1" within a week, or "jan 5".
+priv fn due_day(day: str, today: str) -> str {
+    let .Some(date) = note_date(day) else { return "" }
+    let days = days_until(day, today)
+    if days == 0 { return "today" }
+    if days == 1 { return "tomorrow" }
+    let number: u8 = date.day
+    let short = "${std.time.month_short(date.month).lower()} $number"
+    if days > 1 && days < 7 { return "${std.time.weekday_short(std.time.weekday(date)).lower()} $short" }
+    let same_year = match note_date(today) { .Some(now) => now.year == date.year, .None => true }
+    if same_year || (days > 0 && days < 330) { short } else { "$short ${date.year}" }
+}
+
+/// The same for narrow windows: "tmrw", and "fri" without its date.
+priv fn due_brief(day: str, today: str) -> str {
+    let text = due_day(day, today)
+    let days = days_until(day, today)
+    if days == 1 { "tmrw" } else if days > 1 && days < 7 { text[0..3].clone() } else { move text }
+}
+
+/// What a result shows. Results in date order have the date beside them, so it's left out.
+priv fn shown_text(line: str, dated: bool) -> str {
+    let text = without_links(line_content(line))
+    if !dated { return text }
+    let .Some(day) = due_in(text) else { return text }
+    let at = text.find("@$day") ?? return text
+    let before = text[0..at].trim()
+    let after = text[at + day.len() + 1..text.len()].trim()
+    if before.is_empty() { after.clone() } else if after.is_empty() { before.clone() } else { "$before $after" }
+}
+
+/// One word of a search.
+priv struct Term {
+    priv text: str
+    priv letters: Vec<std.text.Char>
+    /// Starts with "@".
+    priv tag: bool
+}
+
+/// Whether a line could match, without taking it apart. Most lines stop here, so it only looks at
+/// bytes. Anything but plain ASCII might fold into something else, and gets a proper look.
+priv fn may_match(line: str, term: Term) -> bool {
+    if term.tag { return line.contains("@") }
+    let seen: u64 = 0
+    for i in 0..line.len() {
+        let c = line.byte(i).to_u32()
+        if c >= 128 { return true }
+        if (if c >= 'A' && c <= 'Z' { c + 32 } else { c }) == term.letters[seen] {
+            seen += 1
+            if seen == term.letters.len() { return true }
+        }
+    }
+    false
+}
+
+/// Searches one line for every term. Terms can also match the note's title, but not all of them.
+/// `titled` is how well the title matches each one.
+priv fn search_line(line: str, titled: Vec<Option<i64>>, terms: Vec<Term>, today: str, dated: bool) -> Option<Match> {
+    for i in 0..terms.len() { if titled[i] is .None && !may_match(line, terms[i]) { return .None } }
+    let shown = shown_text(line, dated)
+    // A date on its own is still something due.
+    if shown.is_empty() && !dated { return .None }
+    let text = folded(shown)
+    let marks: Vec<u64> = []
+    let score: i64 = 0
+    let here = false
+    for i in 0..terms.len() {
+        let term = terms[i]
+        if term.tag && due_filter(term.text, line, today) is .Some(passes) {
+            if !passes { return .None }
+            here = true
+            continue
+        }
+        let found = if term.tag { find_tag(text, line, term.text, today) } else { fuzzy(text, term.letters) }
+        if found is .Some(m) {
+            score += m.score
+            for at in m.marks { marks.push(at) }
+            here = true
+        } else if term.tag { return .None }
+        else if titled[i] is .Some(points) { score += points / 2 }
+        // A link's address.
+        else if line.contains("](") && line.lower().contains(term.text) { score += 8; here = true }
+        else { return .None }
+    }
+    if !here { return .None }
+    if is_done(line) { score -= 4 }
+    let length = (text.len() / 16).to_i64()
+    .Some(Match { score: score - (if length > 6 { 6 } else { length }), marks: move marks })
+}
+
+priv fn search_terms(query: str) -> Vec<Term> {
+    let terms: Vec<Term> = []
+    for word in std.text.split(query.lower(), " ") {
+        let term = word.trim()
+        if !term.is_empty() { terms.push(Term { text: term.clone(), letters: folded(term), tag: term.starts_with("@") }) }
+    }
+    terms
+}
+
+/// A match before it's known to make the list.
+priv struct Found {
+    priv note: u64
+    priv line: u64
+    priv score: i64
+    priv due: str
+}
+
+/// Every matching line, best first, or soonest first when the search is for due dates. Equal matches stay in the list's order, newest note first.
+priv fn search_notes(notes: Vec<Note>, query: str, today: str) -> Vec<Hit> {
+    let terms = search_terms(query)
+    let hits: Vec<Hit> = []
+    if terms.is_empty() { return hits }
+    let dated = by_date(query)
+    let found: Vec<Found> = []
+    for n in 0..notes.len() {
+        let titled = title_scores(notes[n], terms, today)
+        let number: u64 = 0
+        for line in std.text.lines(notes[n].text) {
+            if search_line(line, titled, terms, today, dated) is .Some(m) {
+                found.push(Found { note: n, line: number, score: m.score, due: if dated { due_in(line) ?? "" } else { "" } })
+            }
+            number += 1
+        }
+    }
+    if dated { std.slice.sort_by(mut found[..], |a, b| a.due.cmp(b.due)) }
+    else { std.slice.sort_by(mut found[..], |a, b| b.score.cmp(a.score)) }
+    found.truncate(MOST_HITS)
+    // Only the ones that are shown need their words and marks.
+    for f in found {
+        let note = notes[f.note]
+        let number: u64 = 0
+        for line in std.text.lines(note.text) {
+            if number == f.line {
+                let marks = match search_line(line, title_scores(note, terms, today), terms, today, dated) { .Some(m) => m.marks.clone(), .None => [] }
+                hits.push(Hit {
+                    note: note.name.clone(), title: note_title(note.name, note.text, today).lower(), line: f.line, text: shown_text(line, dated),
+                    marks: move marks, score: f.score, due: f.due.clone(),
+                    mark: if is_done(line) { "[x] " } else if line.trim().starts_with("- [ ]") { "[ ] " } else { "" }
+                })
+                break
+            }
+            number += 1
+        }
+    }
+    hits
+}
+
+/// How well a note's title and first words match each term. Tags don't match titles.
+priv fn title_scores(note: Note, terms: Vec<Term>, today: str) -> Vec<Option<i64>> {
+    let title = note_title(note.name, note.text, today)
+    let about = folded("$title ${first_words(note.text)}")
+    let scores: Vec<Option<i64>> = []
+    for term in terms { scores.push(if term.tag { .None } else if fuzzy(about, term.letters) is .Some(m) { .Some(m.score) } else { .None }) }
+    scores
+}
+
+/// How many lines are due, then the tags in use, most used first. `goals` more are due as well.
+priv fn all_tags(notes: Vec<Note>, goals: u64) -> Vec<Tag> {
+    let tags: Vec<Tag> = []
+    let due = goals
+    for note in notes {
+        tagged_lines(note.text) { line =>
+            if !is_done(line) && due_in(line) is .Some(_) { due += 1 }
+            let text = folded(without_links(line))
+            for (from, to) in tags_at(text) {
+                let name = text_of(text, from + 1, to)
+                let known = false
+                for i in 0..tags.len() { if tags[i].name == name { tags[i].count += 1; known = true } }
+                if !known { tags.push(Tag { name: move name, count: 1 }) }
+            }
+        }
+    }
+    std.slice.sort_by(mut tags[..], |a, b| b.count.cmp(a.count))
+    if due == 0 { return tags }
+    let all = [Tag { name: "due", count: due }].to_vec()
+    for tag in tags { all.push(tag.clone()) }
+    all
+}
+
+/// Call when the search changes, or the notes behind it.
+priv fn refresh_search(mut s: State) {
+    s.hits = search_notes(s.notes, s.query, s.today)
+    if by_date(s.query) {
+        for hit in due_goals(s.goals, s.query, s.today) { s.hits.push(hit.clone()) }
+        std.slice.sort_by(mut s.hits[..], |a, b| a.due.cmp(b.due))
+    }
+    s.tags = if s.query.trim().is_empty() { all_tags(s.notes, due_goals(s.goals, DUE_FILTER, s.today).len()) } else { [] }
+}

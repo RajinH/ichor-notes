@@ -1,0 +1,791 @@
+namespace ichor;
+
+// Stands in for the editor: `typed` is what's in it when the message arrives.
+priv fn send(mut s: State, typed: str, move msg: Msg) -> Vec<HostCall> needs { Sqlite, std.sys.Fs, std.sys.Clock } {
+    let cmds = ui.Cmds.new<Msg>()
+    let calls: Vec<HostCall> = []
+    s.text = typed.clone()
+    update(mut s, move msg, mut cmds, mut calls)
+    calls
+}
+
+test "today's note is saved and comes back after a restart" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Sqlite } {
+        let db = open_store(":memory:")?
+        defer Sqlite.close(db)
+        let s = load("/ichor", db)?
+        assert s.text == "- [ ] "
+        assert s.current == s.today
+        // Opening the app doesn't leave an empty note behind.
+        let _ = send(mut s, "- [ ] ", .Hide)
+        assert stored_notes(db)?.is_empty()
+
+        let _ = send(mut s, "- [x] Buy café filters\n- [ ] Call Sam", .Edited)
+        assert stored_notes(db)?[0].text == "- [x] Buy café filters\n- [ ] Call Sam"
+        assert progress(s.text) == (1, 2)
+        let restored = load("/ichor", db)?
+        assert restored.text == s.text
+    }
+}
+
+test "the panel opens a new day's note after midnight" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Sqlite } {
+        let db = open_store(":memory:")?
+        defer Sqlite.close(db)
+        let s = load("/ichor", db)?
+        let today = s.today.clone()
+        s.today = "1969-12-01"
+        s.current = "1969-12-01"
+        let calls = send(mut s, "- [ ] Left over", .Show)
+        assert s.current == today
+        assert s.text == "- [ ] "
+        assert calls.contains(.SetText)
+        assert stored_notes(db)?[0].text == "- [ ] Left over"
+    }
+}
+
+test "a note left open stays open" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Sqlite } {
+        let db = open_store(":memory:")?
+        defer Sqlite.close(db)
+        let s = load("/ichor", db)?
+        let _ = send(mut s, "- [ ] ", .New)
+        let name = s.current.clone()
+        assert name.starts_with("note-")
+        let _ = send(mut s, "# Trip\nPack", .Hide)
+        let calls = send(mut s, "# Trip\nPack", .Show)
+        assert s.current == name
+        assert calls.is_empty()
+    }
+}
+
+test "an unsaved draft survives hiding and showing" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Sqlite } {
+        let db = open_store(":memory:")?
+        defer Sqlite.close(db)
+        let s = load("/ichor", db)?
+        let _ = send(mut s, "- [ ] ", .New)
+        let name = s.current.clone()
+        let _ = send(mut s, "- ", .Hide)
+        let calls = send(mut s, "- ", .Show)
+        assert s.current == name
+        assert s.text == "- "
+        assert calls.is_empty()
+    }
+}
+
+test "the browser searches, opens and trashes notes" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Sqlite } {
+        let db = open_store(":memory:")?
+        defer Sqlite.close(db)
+        let s = load("/ichor", db)?
+        let _ = send(mut s, "- [ ] Water plants", .New)
+        let groceries = s.current.clone()
+        let _ = send(mut s, "# Groceries\n- [ ] Milk", .New)
+        assert s.current != groceries
+        let calls = send(mut s, "Meeting notes", .Browse)
+        assert s.screen == .List
+        assert calls.contains(.HideEditor)
+        assert s.notes.len() == 3
+
+        let _ = send(mut s, "Meeting notes", .Search("MILK"))
+        assert matching(s).len() == 1
+        let _ = send(mut s, "Meeting notes", .OpenPicked)
+        assert s.current == groceries
+        assert s.screen == .Note
+        assert note_title(s.current, s.text, s.today) == "Groceries"
+
+        let calls = send(mut s, "# Groceries\n- [ ] Milk", .Trash(groceries.clone()))
+        assert calls.contains(.Trash { name: groceries.clone(), text: "# Groceries\n- [ ] Milk" })
+        assert s.current == s.today
+        assert s.text == "- [ ] Water plants"
+        assert s.notes.len() == 2
+    }
+}
+
+test "the list draws, and clicking a row opens it" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Sqlite } {
+        let db = open_store(":memory:")?
+        defer Sqlite.close(db)
+        let s = load("/ichor", db)?
+        let _ = send(mut s, "- [ ] Water plants", .New)
+        let _ = send(mut s, "Meeting notes", .Browse)
+        let window = ui.Window.headless(.Dark)
+        let scene = ui.Scene.new<Msg>(400.0, 480.0)
+        let _ = scene.step_with(s, mut window, ui.OutlineText {}, draw)
+        let row = ui.key("screen").child("root").child("notes").child(s.today)
+        assert scene.rect_of(row) is .Some(_)
+        assert scene.rect_of(search_field()) is .Some(_)
+        scene.input_with(mut s, .Activate { id: row }, draw) { mut s, move msg, move cmds =>
+            let calls: Vec<HostCall> = []
+            update(mut s, move msg, mut cmds, mut calls)
+            move cmds
+        }
+        assert s.text == "- [ ] Water plants"
+    }
+}
+
+test "tasks from the earlier version move into today's note once" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Sqlite } {
+        let db = open_store(":memory:")?
+        defer Sqlite.close(db)
+        std.sys.Fs.make_dir_all("/ichor")?
+        let old = "{\"next_id\":3,\"tasks\":[{\"id\":1,\"title\":\"Pack\",\"done\":true},{\"id\":2,\"title\":\"Book\",\"done\":false}]}"
+        std.sys.Fs.write_atomic("/ichor/tasks.json", old)?
+        let s = load("/ichor", db)?
+        assert s.text == "- [x] Pack\n- [ ] Book"
+        assert std.sys.Fs.read_text("/ichor/tasks.json")? == old
+        let _ = send(mut s, "- [ ] Book", .Edited)
+        assert load("/ichor", db)?.text == "- [ ] Book"
+    }
+}
+
+test "a broken old task file is left alone" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Sqlite } {
+        let db = open_store(":memory:")?
+        defer Sqlite.close(db)
+        std.sys.Fs.make_dir_all("/ichor")?
+        std.sys.Fs.write_atomic("/ichor/tasks.json", "{")?
+        let s = load("/ichor", db)?
+        assert !s.notice.is_empty()
+        assert std.sys.Fs.read_text("/ichor/tasks.json")? == "{"
+    }
+}
+
+test "Markdown notes from the earlier version are imported once, and the files stay" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Sqlite } {
+        let db = open_store(":memory:")?
+        defer Sqlite.close(db)
+        std.sys.Fs.make_dir_all("/ichor/notes")?
+        std.sys.Fs.write_atomic("/ichor/notes/2026-12-28.md", "- [x] Ship it 🎉")?
+        std.sys.Fs.write_atomic("/ichor/notes/note-1.md", "# It's \"quoted\"; DROP TABLE notes")?
+        std.sys.Fs.write_atomic("/ichor/notes/blank.md", "\n")?
+        let s = load("/ichor", db)?
+        assert s.notes.len() == 2
+        let .Some(at) = note_index(s, "2026-12-28") else { assert false; return }
+        assert s.notes[at].text == "- [x] Ship it 🎉"
+        let .Some(at) = note_index(s, "note-1") else { assert false; return }
+        assert s.notes[at].text == "# It's \"quoted\"; DROP TABLE notes"
+
+        std.sys.Fs.write_atomic("/ichor/notes/2026-12-28.md", "changed later")?
+        assert load("/ichor", db)?.notes.len() == 2
+        assert query_int(db, "SELECT count(*) FROM notes WHERE body = 'changed later'", [])? == .Some(0)
+        assert std.sys.Fs.read_text("/ichor/notes/2026-12-28.md")? == "changed later"
+    }
+}
+
+test "a database from a newer version is refused" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Sqlite } {
+        let db = open_store(":memory:")?
+        defer Sqlite.close(db)
+        run(db, "PRAGMA user_version = 99", [])?
+        let opened: Result<State, StoreError> = try { load("/ichor", db)? }
+        assert opened is .Err(_)
+        assert query_int(db, "SELECT count(*) FROM sqlite_master", [])? == .Some(0)
+    }
+}
+
+priv fn task_id(db: u64, title: str) -> i64 needs { Sqlite } fails { StoreError } {
+    query_int(db, "SELECT id FROM tasks WHERE title = ?", [.Text(title.clone())])? ?? -1
+}
+
+test "a task keeps its row when it's checked, moved or reworded" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Sqlite } {
+        let db = open_store(":memory:")?
+        defer Sqlite.close(db)
+        let _ = load("/ichor", db)?
+        store_note(db, "n", "- [ ] Milk\n- [ ] Eggs\n- [ ] Call Sam", 1000)?
+        let milk = task_id(db, "Milk")?
+        let eggs = task_id(db, "Eggs")?
+        let sam = task_id(db, "Call Sam")?
+        assert milk > 0 && eggs > 0 && sam > 0
+
+        store_note(db, "n", "- [ ] Call Sam back\n- [x] Eggs\n- [ ] Milk", 2000)?
+        assert task_id(db, "Milk")? == milk
+        assert task_id(db, "Eggs")? == eggs
+        assert query_int(db, "SELECT completed_at FROM tasks WHERE title = 'Eggs'", [])? == .Some(2000)
+
+        store_note(db, "n", "- [ ] Call Sam back\n- [x] Free-range eggs\n- [ ] Milk\n- [ ] Bread", 3000)?
+        assert task_id(db, "Free-range eggs")? == eggs
+        assert task_id(db, "Milk")? == milk
+        assert query_int(db, "SELECT completed_at FROM tasks WHERE title = 'Free-range eggs'", [])? == .Some(2000)
+        let bread = task_id(db, "Bread")?
+        assert bread != milk && bread != eggs
+
+        store_note(db, "n", "- [ ] Milk\n- [ ] Milk", 4000)?
+        assert query_int(db, "SELECT count(*) FROM tasks", [])? == .Some(2)
+        delete_note(db, "n")?
+        assert query_int(db, "SELECT count(*) FROM tasks", [])? == .Some(0)
+    }
+}
+
+test "history keeps the version from before a pause, and one every so often while typing" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Sqlite } {
+        let db = open_store(":memory:")?
+        defer Sqlite.close(db)
+        let _ = load("/ichor", db)?
+        store_note(db, "n", "one", 0)?
+        store_note(db, "n", "one two", 1000)?
+        assert query_int(db, "SELECT count(*) FROM revisions", [])? == .Some(0)
+        store_note(db, "n", "rewritten", 1000 + PAUSE_MS)?
+        assert query_int(db, "SELECT count(*) FROM revisions WHERE body = 'one two' AND edited_at = 1000", [])? == .Some(1)
+        let at = 1000 + PAUSE_MS
+        for _ in 0..13 {
+            at += 60_000
+            store_note(db, "n", "typing at $at", at)?
+        }
+        assert query_int(db, "SELECT count(*) FROM revisions", [])? == .Some(2)
+    }
+}
+
+test "a failed save leaves the stored note alone and says so" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Sqlite } {
+        let db = open_store(":memory:")?
+        defer Sqlite.close(db)
+        let s = load("/ichor", db)?
+        let _ = send(mut s, "- [ ] Milk", .Edited)
+        run(db, "CREATE TRIGGER broken BEFORE INSERT ON tasks BEGIN SELECT RAISE(ABORT, 'test'); END", [])?
+        let _ = send(mut s, "- [ ] Milk\n- [ ] Eggs", .New)
+        assert s.save_error
+        assert s.text == "- [ ] Milk\n- [ ] Eggs"
+        assert stored_notes(db)?[0].text == "- [ ] Milk"
+        run(db, "DROP TRIGGER broken", [])?
+        let _ = send(mut s, "- [ ] Milk\n- [ ] Eggs", .RetrySave)
+        assert !s.save_error
+        assert stored_notes(db)?[0].text == "- [ ] Milk\n- [ ] Eggs"
+    }
+}
+
+test "the progress bar" {
+    assert progress_bar(2, 5) == "[####......] 2/5"
+    assert progress_bar(3, 3) == "[##########] 3/3"
+}
+
+test "titles and dates" {
+    assert note_title("note-1", "\n## Plan\nmore", "2026-12-29") == "Plan"
+    assert note_title("note-1", "- [ ] ", "2026-12-29") == "New note"
+    assert note_title("2026-12-29", "x", "2026-12-29") == "Today"
+    assert note_title("2026-12-28", "x", "2026-12-29") == "Yesterday"
+    assert note_title("2026-12-25", "x", "2026-12-29") == "Fri, Dec 25"
+    assert note_title("2025-12-25", "x", "2026-12-29") == "Thu, Dec 25, 2025"
+}
+
+/// The matched characters of `text`, or "-" if `term` isn't found.
+priv fn matched(text: str, term: str) -> str {
+    let found = fuzzy(folded(text), folded(term)) ?? return "-"
+    let out = ""
+    for at in found.marks { out.push(text_of(chars_of(text), at, at + 1)) }
+    "$out ${found.marks[0]}"
+}
+
+test "fuzzy matching" {
+    assert matched("Checkout rework", "rework") == "rework 9"
+    assert matched("Checkout rework", "chkt") == "Chkt 0"
+    assert matched("Checkout rework", "cr") == "Cr 0"
+    // Staying in a word beats jumping to the next one.
+    assert fuzzy(folded("checkout team"), folded("chkt")).unwrap_or(Match { score: 0, marks: [] }).marks == [0, 1, 4, 7]
+    assert matched("Checkout rework", "crwk") == "Crwk 0"
+    assert matched("Checkout rework", "eck") == "eck 2"
+    // The exact word wins over scattered letters before it.
+    assert matched("the ore, then there", "there") == "there 14"
+    assert matched("Café crème", "crè") == "crè 5"
+    // Loose letters from the middle of words aren't a match.
+    assert matched("cat pays", "tp") == "-"
+    assert matched("short", "shorter") == "-"
+    assert matched("rework", "wr") == "-"
+}
+
+priv fn tags_text(text: str) -> str {
+    let chars = chars_of(text)
+    let out = ""
+    for (from, to) in tags_at(chars) { out.push(text_of(chars, from, to)); out.push(";") }
+    out
+}
+
+test "tags" {
+    assert tags_text("Ask @raven and (@Zoë-b), not me@work.com or @2027-01-02 or @") == "@raven;@Zoë-b;"
+    assert tags_text("@a@b") == "@a;"
+}
+
+test "searching every note" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Sqlite } {
+        let db = open_store(":memory:")?
+        defer Sqlite.close(db)
+        let _ = load("/ichor", db)?
+        store_note(db, "note-old", "# Checkout rework\n- [ ] Email Sam @raven\n- [x] Ship it @Raven @late", 1000)?
+        store_note(db, "note-new", "# Garden\nSee [WEB-42](https://acme.dev/browse/WEB-42)\n- [ ] Seeds @1960-01-02\n- [ ] Email @sam", 2000)?
+        let s = load("/ichor", db)?
+        let calls = send(mut s, "- [ ] ", .SearchAll)
+        assert s.screen == .Search && calls.contains(.HideEditor)
+        assert s.tags.len() == 4 && s.tags[0].name == "due" && s.tags[0].count == 1
+        assert s.tags[1].name == "raven" && s.tags[1].count == 2
+        let _ = send(mut s, "- [ ] ", .MovePick(1))
+
+        // Picking a tag searches for it. The open task comes before the finished one.
+        let _ = send(mut s, "- [ ] ", .OpenPicked)
+        assert s.query == "@raven" && s.tags.is_empty() && s.hits.len() == 2
+        assert s.hits[0].text == "Email Sam @raven" && s.hits[0].mark == "[ ] " && s.hits[0].title == "checkout rework"
+        let _ = send(mut s, "- [ ] ", .Search("@rav"))
+        assert s.hits.len() == 2
+
+        // Words can come from the line and the note's title.
+        let _ = send(mut s, "- [ ] ", .Search("checkout eml"))
+        assert s.hits.len() == 1 && s.hits[0].line == 1
+        let _ = send(mut s, "- [ ] ", .Search("web-42"))
+        assert s.hits[0].text == "See WEB-42"
+        let _ = send(mut s, "- [ ] ", .Search("acme"))
+        assert s.hits.len() == 1 && s.hits[0].marks.is_empty()
+        // What's overdue.
+        let _ = send(mut s, "- [ ] ", .Search("@late"))
+        assert s.hits.len() == 1
+        let _ = send(mut s, "- [ ] ", .Search("@1960"))
+        assert s.hits.len() == 1
+
+        let _ = send(mut s, "- [ ] ", .Search("email"))
+        assert s.hits.len() == 2 && s.hits[0].note == "note-new"
+        let _ = send(mut s, "- [ ] ", .MovePick(1))
+        let _ = send(mut s, "- [ ] ", .MovePick(1))
+        let calls = send(mut s, "- [ ] ", .OpenPicked)
+        assert s.screen == .Note && s.current == "note-old" && s.hits.is_empty()
+        assert calls == [.SetText, .FocusEditor, .GoTo(1)]
+
+        s.captured = "@sam"
+        let text = s.text.clone()
+        let _ = send(mut s, text, .Tagged)
+        assert s.screen == .Search && s.query == "@sam" && s.hits.len() == 1
+        let _ = send(mut s, text, .Search("zzz"))
+        assert s.hits.is_empty()
+        let _ = send(mut s, text, .OpenPicked)
+        assert s.screen == .Search
+    }
+}
+
+test "due dates come soonest first" {
+    let notes: Vec<Note> = [
+        Note { name: "note-a", text: "# Launch @2027-02-01\n- [ ] Pay @2026-12-28 Sam\n- [x] Old @2026-12-01\n- [ ] Slides @raven @2026-12-30" },
+        Note { name: "note-b", text: "- [ ] Book @2027-01-02\n- [ ] Undated\n- [ ] @2027-01-05" }
+    ]
+    let today = "2026-12-30"
+    let hits = search_notes(notes, "@due ", today)
+    assert hits.len() == 5
+    assert hits[0].text == "Pay Sam" && hits[1].text == "Slides @raven" && hits[2].text == "Book" && hits[3].text == "" && hits[4].text == "Launch"
+    assert hits[1].line == 3
+    assert search_notes(notes, "@late", today).len() == 1
+    assert search_notes(notes, "@today", today).len() == 1
+    assert search_notes(notes, "@week", today).len() == 3
+    assert search_notes(notes, "@due @raven", today)[0].text == "Slides @raven"
+    let hits = search_notes(notes, "@due pay", today)
+    assert hits.len() == 1 && hits[0].marks == [0, 1, 2]
+    assert due_group("2026-12-29", today) == "late" && due_group("2027-01-05", today) == "next 7 days" && due_group("2027-01-06", today) == "later"
+    assert due_day("2026-12-31", today) == "tomorrow" && due_day("2027-01-02", today) == "sat jan 2" && due_day("2028-01-02", today) == "jan 2 2028"
+    assert due_brief("2026-12-31", today) == "tmrw" && due_brief("2027-01-02", today) == "sat" && due_brief("2027-02-01", today) == "feb 1"
+    assert due_day("2026-12-28", today) == "dec 28" && due_day("2027-02-01", today) == "feb 1"
+}
+
+test "the priority view opens, narrows and closes" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Sqlite } {
+        let db = open_store(":memory:")?
+        defer Sqlite.close(db)
+        let _ = load("/ichor", db)?
+        store_note(db, "note-a", "# Plans\n- [ ] Far @2090-01-01\n- [ ] Near @2080-01-01\n- [ ] None", 1000)?
+        let s = load("/ichor", db)?
+        let _ = send(mut s, "- [ ] ", .Priority)
+        assert s.screen == .Search && s.query == "@due " && s.hits.len() == 2 && s.hits[0].text == "Near"
+        let _ = send(mut s, "- [ ] ", .Search("@due fa"))
+        assert s.hits.len() == 1 && s.hits[0].text == "Far"
+        let _ = send(mut s, "- [ ] ", .Priority)
+        assert s.hits.len() == 2
+        let _ = send(mut s, "- [ ] ", .Priority)
+        assert s.screen == .Note
+        let _ = send(mut s, "- [ ] ", .Priority)
+        let calls = send(mut s, "- [ ] ", .OpenPicked)
+        assert s.current == "note-a" && calls.contains(.GoTo(2))
+        // A word can also match the note's title.
+        let text = s.text.clone()
+        let _ = send(mut s, text, .Priority)
+        let _ = send(mut s, text, .Search("@due plans"))
+        assert s.hits.len() == 2
+    }
+}
+
+test "reading and showing keys" {
+    let .Some(k) = parse_keys("Option + ctrl+N") else { assert false; return }
+    assert keys_text(k) == "ctrl+opt+n"
+    assert keys_symbols("ctrl+opt+n") == "⌃⌥N"
+    assert keys_symbols("cmd+return") == "⌘↩"
+    assert key_code("n") == .Some(45) && key_code("]") == .Some(30) && key_code("up") == .Some(126)
+    for text in ["n", "shift+n", "cmd", "cmd+f1", "cmd+a+b", "", "cmd+é"] { assert parse_keys(text) is .None }
+    let all = default_bindings()
+    for i in 0..all.len() { assert keys_problem(all, i, all[i].keys) == "" }
+    assert all[BIND_SETTINGS].action == "settings" && all[BIND_SEARCH].action == "search"
+    assert all[BIND_DONE].action == "done"
+    assert keys_problem(all, 2, "cmd+t") == "cmd+t is today's note"
+    assert !keys_problem(all, 2, "cmd+c").is_empty()
+    assert !keys_problem(all, 2, "opt+n").is_empty()
+    assert keys_problem(all, 0, "opt+n") == ""
+}
+
+test "settings changes keys, saves them, and says why it can't" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Sqlite } {
+        let db = open_store(":memory:")?
+        defer Sqlite.close(db)
+        std.sys.Fs.make_dir_all("/ichor")?
+        // The file from before there were more keys.
+        std.sys.Fs.write_atomic("/ichor/settings.json", "{\"shortcut\":\"ctrl+option+j\",\"focus_shortcut\":\"ctrl+option+f\"}")?
+        let s = load("/ichor", db)?
+        s.bindings = default_bindings()
+        assert load_bindings(mut s.bindings, "/ichor") == ""
+        assert s.bindings[BIND_TOGGLE].keys == "ctrl+opt+j"
+
+        let calls = send(mut s, "- [ ] ", .Settings)
+        assert s.screen == .Settings
+        assert calls.contains(.HideEditor)
+        let _ = send(mut s, "- [ ] ", .Search("done"))
+        let calls = send(mut s, "- [ ] ", .OpenPicked)
+        assert s.recording
+        assert calls.contains(.Record)
+        s.captured = "ctrl+d"
+        let calls = send(mut s, "- [ ] ", .Captured)
+        assert !s.recording
+        assert calls.contains(.Bind)
+        assert s.hint == "saved"
+        let again = default_bindings()
+        assert load_bindings(mut again, "/ichor") == ""
+        assert again[11].keys == "ctrl+d" && again[BIND_TOGGLE].keys == "ctrl+opt+j"
+
+        // The list is whole again, still on the same command.
+        assert picked_binding(s) == .Some(11)
+        let _ = send(mut s, "- [ ] ", .OpenPicked)
+        s.captured = "cmd+t"
+        let _ = send(mut s, "- [ ] ", .Captured)
+        assert s.bindings[11].keys == "ctrl+d"
+        assert s.hint == "cmd+t is today's note"
+
+        let _ = send(mut s, "- [ ] ", .OpenPicked)
+        s.captured = ""
+        let calls = send(mut s, "- [ ] ", .Captured)
+        assert !s.recording && calls.contains(.Bind) && s.bindings[11].keys == "ctrl+d"
+        let _ = send(mut s, "- [ ] ", .TrashPicked)
+        assert s.bindings[11].keys == "cmd+return"
+        let _ = send(mut s, "- [ ] ", .Back)
+        assert s.screen == .Note
+    }
+}
+
+test "settings files that can't be used" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/ichor")?
+        let all = default_bindings()
+        assert load_bindings(mut all, "/ichor") == ""
+        std.sys.Fs.write_atomic("/ichor/settings.json", "{oops")?
+        assert !load_bindings(mut all, "/ichor").is_empty()
+        assert !save_bindings(all, "/ichor")
+        assert std.sys.Fs.read_text("/ichor/settings.json")? == "{oops"
+        // Two commands can trade keys, but can't share them.
+        std.sys.Fs.write_atomic("/ichor/settings.json", "{\"keys\":{\"new\":\"cmd+t\",\"today\":\"cmd+n\"}}")?
+        assert load_bindings(mut all, "/ichor") == ""
+        assert all[2].keys == "cmd+t" && all[3].keys == "cmd+n"
+        let all = default_bindings()
+        std.sys.Fs.write_atomic("/ichor/settings.json", "{\"keys\":{\"new\":\"cmd+t\"}}")?
+        assert !load_bindings(mut all, "/ichor").is_empty()
+        assert all[2].keys == "cmd+n"
+    }
+}
+
+test "stepping through notes" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Sqlite } {
+        let db = open_store(":memory:")?
+        defer Sqlite.close(db)
+        let _ = load("/ichor", db)?
+        store_note(db, "note-old", "Old", 1000)?
+        store_note(db, "note-new", "New", 2000)?
+        let s = load("/ichor", db)?
+        assert s.current == s.today
+        let _ = send(mut s, s.text.clone(), .Older)
+        assert s.current == "note-new"
+        let _ = send(mut s, s.text.clone(), .Older)
+        assert s.current == "note-old"
+        let _ = send(mut s, s.text.clone(), .Older)
+        assert s.current == "note-old"
+        let _ = send(mut s, s.text.clone(), .Newer)
+        let _ = send(mut s, s.text.clone(), .Newer)
+        assert s.current == s.today
+    }
+}
+
+test "due dates and links in text" {
+    assert due_in("Pay @2027-01-02 now") == .Some("2027-01-02")
+    assert due_in("me@2027-01-02") is .None
+    assert due_in("@2027-13-02") is .None
+    assert due_in("@café, @2027-01-02") == .Some("2027-01-02")
+    assert due_in("@") is .None
+    assert next_due("- [x] a @2026-01-01\n- [ ] b @2027-02-01\n# c @2027-01-05") == .Some("2027-01-05")
+    assert due_label("2027-01-05", "2026-12-30") == "@jan 5"
+    assert due_label("2026-12-30", "2026-12-30") == "@today"
+    assert due_label("2026-12-29", "2026-12-30") == "@late"
+    assert without_links("[ABC-1](https://a.co/x) today") == "ABC-1 today"
+    assert without_links("a](b [x](y) [z") == "a](b x [z"
+    assert note_title("note-1", ">\n> For [ABC-1](https://a.co)", "2026-12-30") == "For ABC-1"
+    assert without_links("plain é") == "plain é"
+    assert note_title("note-1", "# [ABC-1](https://a.co)", "2026-12-30") == "ABC-1"
+}
+
+test "a version 1 database gains due dates and keeps its tasks" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Sqlite } {
+        let db = open_store(":memory:")?
+        defer Sqlite.close(db)
+        let _ = load("/ichor", db)?
+        store_note(db, "n", "- [ ] Rent @2027-01-02\n- [ ] Milk", 1000)?
+        let rent = task_id(db, "Rent @2027-01-02")?
+        assert query_int(db, "SELECT count(*) FROM tasks WHERE due_on = '2027-01-02'", [])? == .Some(1)
+        run(db, "ALTER TABLE tasks DROP COLUMN due_on", [])?
+        run(db, "DROP TABLE goal_logs", [])?
+        run(db, "DROP TABLE goals", [])?
+        run(db, "PRAGMA user_version = 1", [])?
+        let s = load("/ichor", db)?
+        assert s.notes.len() == 1
+        assert query_int(db, "SELECT id FROM tasks WHERE due_on = '2027-01-02'", [])? == .Some(rent)
+        assert query_int(db, "SELECT count(*) FROM tasks WHERE due_on IS NULL", [])? == .Some(1)
+        assert query_int(db, "PRAGMA user_version", [])? == .Some(SCHEMA_VERSION)
+    }
+}
+
+test "the footer drops shortcuts that don't fit" {
+    let s = State {}
+    assert footer_keys(s, 1000.0).is_empty()
+    s.bindings = default_bindings()
+    assert footer_keys(s, 330.0) == ["⌘↩ done", "⇧⌘F search", "⌃⌥N hide"]
+    assert footer_keys(s, 160.0) == ["⌘↩ done", "⌃⌥N hide"]
+    assert footer_keys(s, 90.0) == ["⌃⌥N hide"]
+    s.focused = true
+    s.bindings[BIND_DONE].keys = "ctrl+d"
+    assert footer_keys(s, 330.0) == ["⌃D done", "⇧⌘F search", "esc unfocus"]
+}
+
+test "a long title is cut to fit the header" {
+    assert cut_to("today", 100.0) == "today"
+    assert cut_to("a very long note title", 100.0) == "a very long…"
+    assert cut_to("groceries", 5.0) == "gr…"
+}
+
+/// What typing `text` makes, such as "gym 3/week". `day` is what a date in it means.
+priv fn made(text: str, day: str) -> str {
+    match read_goal(text, day, "2026-12-30") {
+        .Ready(g) => "${g.name} ${goal_rate(g, "2026-12-30")}"
+        .Missing(what) => "? $what"
+    }
+}
+
+test "typing a goal" {
+    for (typed, goal) in [
+        ("meditate 2/day", "meditate 2/day"), ("Gym 3/week", "gym 3/week"), ("gym 3x a week", "gym 3/week"),
+        ("gym 3 times a week", "gym 3/week"), ("socialise 4 / month", "socialise 4/month"), ("read 12 books/year", "read 12/year"),
+        ("@gym weekly", "gym 1/week"), ("gym every day", "gym 1/day"), ("leg day 2/week", "leg-day 2/week"),
+        ("gym/week", "gym 1/week"), ("stand by me 1/day", "? by which day?"), ("floss daily", "floss 1/day")
+    ] { assert made(typed, "") == goal }
+    assert made("launch by mar 15", "2027-03-15") == "launch by mar 15"
+    assert made("read 12 by jun 30", "2027-06-30") == "read 12 by jun 30"
+    assert made("launch by mar 15", "2026-03-15") == "? that day has passed"
+    assert made("launch by mr", "") == "? by which day?"
+    assert made("gym", "") == "? add 3/week, daily or by mar 15"
+    for bad in ["", "3/week", "/", "late 1/day", "g!m 1/day", "gym 0/day", "gym 1000/day", "gym 3 4/day", "today daily", "-a daily",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa daily", "gym 99999999999999999999/day"] { assert made(bad, "").starts_with("?") }
+    assert split_date("Stand by me by Fri") == ("stand by me", "fri")
+}
+
+test "what counts towards a goal, and when it's due" {
+    let g = Goal { name: "gym", target: 3, period: .Week, created: "2026-01-01" }
+    // A Wednesday.
+    let today = "2026-12-30"
+    assert goal_window(g, today) == ("2026-12-28", "2027-01-03") && goal_due(g, today) == "sun"
+    assert goal_window(g, "2027-01-03") == ("2026-12-28", "2027-01-03") && goal_window(g, "2027-01-04").0 == "2027-01-04"
+    add_log(mut g, "2026-12-27", 5)
+    add_log(mut g, "2026-12-28", 1)
+    add_log(mut g, "2026-12-30", 1)
+    assert goal_progress(g, today) == (2, 3) && !is_met(g, today)
+    add_log(mut g, "2026-12-30", 1)
+    assert is_met(g, today) && !is_met(g, "2027-01-04")
+    g.period = .Month
+    assert goal_window(g, "2028-02-10") == ("2028-02-01", "2028-02-29") && goal_due(g, "2026-12-30") == "tomorrow"
+    assert goal_progress(g, today) == (8, 3)
+    g.period = .Year
+    assert goal_window(g, today) == ("2026-01-01", "2026-12-31")
+    g.period = .Day
+    assert goal_due(g, today) == "today" && day_mark(g, "2026-12-28") == "+" && day_mark(g, "2026-12-27") == "#" && day_mark(g, "2026-12-26") == "."
+    let once = Goal { name: "launch", target: 0, period: .Date, due_on: "2027-01-10", created: "2026-12-29" }
+    assert goal_progress(once, today) == (0, 1)
+    assert is_expired(once, "2027-01-11") && !is_expired(once, "2027-01-10")
+    let all = [once.clone(), g.clone(), Goal { name: "read", period: .Date, due_on: "2026-12-01", created: "2026-01-01" },
+        Goal { name: "floss", target: 9, created: "2026-01-01" }].to_vec()
+    assert goals_met(all, today) == (0, 2)
+    sort_goals(mut all, today)
+    assert all[0].name == "gym" && all[1].name == "floss" && all[2].name == "launch" && all[3].name == "read"
+}
+
+test "adding, logging and archiving goals" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Sqlite } {
+        let db = open_store(":memory:")?
+        defer Sqlite.close(db)
+        let s = load("/ichor", db)?
+        let calls = send(mut s, "- [ ] ", .Goals)
+        // With nothing to list, it starts by asking for one.
+        assert s.screen == .Goals && s.adding && calls.contains(.HideEditor)
+        let _ = send(mut s, "- [ ] ", .Search("gym"))
+        let _ = send(mut s, "- [ ] ", .OpenPicked)
+        assert s.adding && s.goals.is_empty()
+        let _ = send(mut s, "- [ ] ", .Search("gym 2/day"))
+        let _ = send(mut s, "- [ ] ", .OpenPicked)
+        assert !s.adding && s.goals.len() == 1 && s.query == ""
+        let _ = send(mut s, "- [ ] ", .LogGoal(-1))
+        let _ = send(mut s, "- [ ] ", .LogGoal(1))
+        let _ = send(mut s, "- [ ] ", .LogGoal(1))
+        assert goals_met(s.goals, s.today) == (1, 1)
+        let _ = send(mut s, "- [ ] ", .LogGoal(-1))
+        // Yesterday, but never tomorrow or longer than two weeks ago.
+        let _ = send(mut s, "- [ ] ", .MoveDay(1))
+        assert s.goal_day == 0
+        let _ = send(mut s, "- [ ] ", .MoveDay(-1))
+        let _ = send(mut s, "- [ ] ", .LogGoal(1))
+        for _ in 0..20 { let _ = send(mut s, "- [ ] ", .MoveDay(-1)) }
+        assert s.goal_day == 13
+        let again = load("/ichor", db)?
+        assert again.goals.len() == 1 && again.goals[0].logs.len() == 2
+        assert goal_progress(again.goals[0], again.today) == (1, 2)
+
+        // Typing its name again changes it.
+        let _ = send(mut s, "- [ ] ", .AddGoal)
+        let _ = send(mut s, "- [ ] ", .Search("gym 5/year"))
+        assert entry_preview(s) == "gym: 2/day -> 5/year"
+        let _ = send(mut s, "- [ ] ", .Back)
+        assert s.screen == .Goals && !s.adding && s.goals[0].period == .Day
+        let _ = send(mut s, "- [ ] ", .TrashPicked)
+        assert s.goals.is_empty() && s.adding && s.hint == "archived gym" && load("/ichor", db)?.goals.is_empty()
+        let _ = send(mut s, "- [ ] ", .Search("gym daily"))
+        let _ = send(mut s, "- [ ] ", .OpenPicked)
+        assert s.goals[0].logs.len() == 2 && is_met(s.goals[0], s.today)
+
+        run(db, "CREATE TRIGGER broken BEFORE INSERT ON goal_logs BEGIN SELECT RAISE(ABORT, 'test'); END", [])?
+        let _ = send(mut s, "- [ ] ", .LogGoal(1))
+        assert !s.hint.is_empty() && goal_progress(s.goals[0], s.today) == (1, 1)
+        let _ = send(mut s, "- [ ] ", .Goals)
+        assert s.screen == .Note && s.hint.is_empty()
+    }
+}
+
+test "goals and notes" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Sqlite } {
+        let db = open_store(":memory:")?
+        defer Sqlite.close(db)
+        let _ = load("/ichor", db)?
+        store_note(db, "note-a", "# Site\n- [x] Pick a name @launch\n- [ ] Pay @launch @1980-01-01\n- [ ] Other @launching\nIdeas for @launch", 1000)?
+        let s = load("/ichor", db)?
+        let _ = send(mut s, "- [ ] ", .Goals)
+        s.typed_day = "1990-05-01"
+        let _ = send(mut s, "- [ ] ", .Search("launch by may 1"))
+        let _ = send(mut s, "- [ ] ", .OpenPicked)
+        assert s.goals.len() == 1 && s.goals[0].due_on == "1990-05-01"
+        assert goal_progress(s.goals[0], s.today) == (1, 2)
+        assert logged_on(s.goals[0], local_day(1000)) == 1
+        // Its tasks move it, not the space bar.
+        let _ = send(mut s, "- [ ] ", .LogGoal(1))
+        assert !s.hint.is_empty() && goal_progress(s.goals[0], s.today) == (1, 2)
+
+        // It's listed with everything else that's due, and opens from there.
+        let _ = send(mut s, "- [ ] ", .Priority)
+        assert s.hits.len() == 2 && s.hits[0].text == "Pay @launch" && s.hits[1].goal && s.hits[1].mark == "[1/2] "
+        let _ = send(mut s, "- [ ] ", .Search("@due site"))
+        assert s.hits.len() == 1
+        let _ = send(mut s, "- [ ] ", .Search("@due lau"))
+        let _ = send(mut s, "- [ ] ", .MovePick(1))
+        let _ = send(mut s, "- [ ] ", .OpenPicked)
+        assert s.screen == .Goals && !s.adding
+
+        // Return lists the lines that mention it.
+        let _ = send(mut s, "- [ ] ", .OpenPicked)
+        assert s.screen == .Search && s.query == "@launch" && s.hits.len() == 4
+
+        // Once its tasks are done, it's off the priority view.
+        store_note(db, "note-a", "- [x] Pick a name @launch\n- [x] Pay @launch", 2000)?
+        let s = load("/ichor", db)?
+        let _ = send(mut s, "- [ ] ", .Priority)
+        assert s.hits.is_empty() && is_met(s.goals[0], s.today)
+        let _ = send(mut s, "- [ ] ", .Goals)
+        let _ = send(mut s, "- [ ] ", .AddGoal)
+        let _ = send(mut s, "- [ ] ", .Search("nap daily"))
+        let _ = send(mut s, "- [ ] ", .OpenPicked)
+        let _ = send(mut s, "- [ ] ", .OpenPicked)
+        assert s.screen == .Goals && s.hint == "no note mentions @nap yet"
+    }
+}
+
+test "a version 2 database gains goals and keeps its notes" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Sqlite } {
+        let db = open_store(":memory:")?
+        defer Sqlite.close(db)
+        let _ = load("/ichor", db)?
+        store_note(db, "n", "- [ ] Rent", 1000)?
+        let rent = task_id(db, "Rent")?
+        run(db, "DROP TABLE goal_logs", [])?
+        run(db, "DROP TABLE goals", [])?
+        run(db, "PRAGMA user_version = 2", [])?
+        let s = load("/ichor", db)?
+        assert s.notes.len() == 1 && s.goals.is_empty() && task_id(db, "Rent")? == rent
+        assert query_int(db, "SELECT count(*) FROM goals", [])? == .Some(0)
+        assert query_int(db, "PRAGMA user_version", [])? == .Some(SCHEMA_VERSION)
+    }
+}
+
+test "the goals screen draws at every size" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Sqlite } {
+        let db = open_store(":memory:")?
+        defer Sqlite.close(db)
+        let s = load("/ichor", db)?
+        store_goal(db, Goal { name: "gym", target: 3, period: .Week }, now_ms())?
+        store_goal(db, Goal { name: "read", target: 9, period: .Year }, now_ms())?
+        let _ = send(mut s, "- [ ] ", .Goals)
+        for (width, height) in [(440.0f32, 420.0f32), (320.0f32, 240.0f32), (200.0f32, 150.0f32)] {
+            let window = ui.Window.headless(.Dark)
+            let scene = ui.Scene.new<Msg>(width, height)
+            let _ = scene.step_with(s, mut window, ui.OutlineText {}, draw)
+            assert scene.rect_of(ui.key("screen").child("root").child("goals").child("goal-gym")) is .Some(_)
+            assert scene.rect_of(ui.key("screen").child("root").child("days")) is .Some(_) || height < 200.0
+        }
+    }
+}
+
+test "suggesting tags" {
+    let tags: Vec<KnownTag> = []
+    for (name, use_score) in [("career", 9000i64), ("raven", 3000i64), ("rent", 5000i64), ("ra", 10i64), ("checkout", 700i64), ("chunky-kit", 800i64)] {
+        tags.push(KnownTag { name: name.clone(), use_score })
+    }
+    // The most used, without anything typed.
+    assert suggested_tags(tags, "")[0..3] == ["career", "rent", "raven"]
+    // The whole tag, then what starts with it, however much a loose match is used.
+    assert suggested_tags(tags, "Ra") == ["ra", "raven"]
+    assert suggested_tags(tags, "r")[0..3] == ["rent", "raven", "ra"]
+    assert suggested_tags(tags, "chkt")[0] == "checkout"
+    assert suggested_tags(tags, "zz").is_empty()
+    assert use_share(0, 0) == 1000 && use_share(0, 7 * DAY_MS) == 500 && use_share(0, 14 * DAY_MS) == 333 && use_share(5, 0) == 1000
+}
+
+test "tags in use" {
+    let day = DAY_MS
+    let s = State { current: "open" }
+    s.notes = [
+        Note { name: "open", text: "old text @gone", edited_at: 0 },
+        Note { name: "a", text: "- [ ] Ask @Raven and @zoe\n```\n@decorator\n```\nme@work.com @2027-01-02\n[x](mailto:@no) @zoe", edited_at: 100 * day },
+        Note { name: "b", text: "@raven", edited_at: 93 * day }
+    ].to_vec()
+    s.goals = [Goal { name: "gym" }].to_vec()
+    // The editor's text counts instead of what was saved, but not the tag being typed.
+    let tags = known_tags(s, "@here now @zo", "zo", 100 * day)
+    let all = ""
+    for tag in tags { all.push("${tag.name} ${tag.use_score};") }
+    assert all == "here 1000;raven 1500;zoe 2000;gym 1000;"
+    // It still counts where it's used elsewhere.
+    let tags = known_tags(s, "Tell @ZOE", "ZOE", 100 * day)
+    assert suggested_tags(tags, "zoe") == ["zoe"]
+    // A new note that isn't saved yet.
+    s.current = "new"
+    assert suggested_tags(known_tags(s, "@fresh @", "", 100 * day), "fresh") == ["fresh"]
+}

@@ -1,0 +1,15 @@
+# Changelog
+
+Each release's section here becomes its notes on GitHub.
+
+## 0.1.0
+
+The first public release.
+
+- A floating notes window with a terminal look, opened from any app with ⌃⌥N
+- Markdown styled as you type, with checklists, quotes, links and code blocks
+- Due dates (`@fri`) and tags (`@mara`), with suggestions as you type
+- Fuzzy search across every line, and a priority view of what's due
+- Goals and habits, such as `gym 3/week` or `launch by mar 15`
+- Focus mode, zoom, and keys you can change
+- Notes, history and goals in a local SQLite database, with Markdown export

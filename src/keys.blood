@@ -1,0 +1,227 @@
+namespace ichor;
+
+/// A command and the keys that run it.
+priv struct Binding {
+    /// Its name in settings.json.
+    priv action: str
+    priv label: str
+    priv keys: str
+    priv standard: str
+}
+
+// Positions in `default_bindings`. The order matches `kActions` in notes_host.m.
+priv const BIND_TOGGLE: u64 = 0
+priv const BIND_FOCUS: u64 = 1
+/// Commands before this one work in every app.
+priv const BIND_LOCAL: u64 = 2
+priv const BIND_SEARCH: u64 = 5
+priv const BIND_SETTINGS: u64 = 10
+priv const BIND_DONE: u64 = 11
+
+priv fn default_bindings() -> Vec<Binding> {
+    let all: Vec<Binding> = []
+    for (action, label, keys) in [
+        ("toggle", "show or hide", "ctrl+opt+n"),
+        ("focus", "focus mode", "ctrl+opt+f"),
+        ("new", "new note", "cmd+n"),
+        ("today", "today's note", "cmd+t"),
+        ("list", "list notes", "cmd+p"),
+        ("search", "search all notes", "shift+cmd+f"),
+        ("find", "find in note", "cmd+f"),
+        ("priority", "priority view", "shift+cmd+d"),
+        ("older", "older note", "cmd+["),
+        ("newer", "newer note", "cmd+]"),
+        ("settings", "settings", "cmd+,"),
+        ("done", "done or not done", "cmd+return"),
+        ("task", "task on or off", "cmd+l"),
+        ("due", "due date", "cmd+d"),
+        ("link", "add or edit link", "cmd+k"),
+        ("open", "open link", "cmd+o"),
+        ("heading1", "heading 1", "cmd+1"),
+        ("heading2", "heading 2", "cmd+2"),
+        ("heading3", "heading 3", "cmd+3"),
+        ("quote", "quote", "cmd+4"),
+        ("bold", "bold", "cmd+b"),
+        ("italic", "italic", "cmd+i"),
+        ("bigger", "zoom in", "cmd+="),
+        ("smaller", "zoom out", "cmd+-"),
+        ("actual", "actual size", "cmd+0"),
+        ("goals", "goals", "shift+cmd+g")
+    ] {
+        all.push(Binding { action: action.clone(), label: label.clone(), keys: keys.clone(), standard: keys.clone() })
+    }
+    all
+}
+
+@derive(Eq)
+priv struct Keys {
+    priv mods: ui.Mods
+    /// One character, or a name from `NAMED`.
+    priv key: str
+}
+
+priv const NAMED: [str; 6] = ["return", "space", "left", "right", "down", "up"]
+priv const NAMED_CODES: [u8; 6] = [36, 49, 123, 124, 125, 126]
+// macOS virtual key codes, in the order of the characters above them.
+priv const CHARS: str = "abcdefghijklmnopqrstuvwxyz0123456789-=[];',./\\`"
+priv const CHAR_CODES: [u8; 47] = [
+    0, 11, 8, 2, 14, 3, 5, 4, 34, 38, 40, 37, 46, 45, 31, 35, 12, 15, 1, 17, 32, 9, 13, 7, 16, 6,
+    29, 18, 19, 20, 21, 23, 22, 26, 28, 25, 27, 24, 33, 30, 41, 39, 43, 47, 44, 42, 50
+]
+/// Standard Mac shortcuts that Ichor leaves alone.
+priv const RESERVED: [str; 12] = [
+    "cmd+q", "cmd+w", "cmd+h", "cmd+m", "cmd+z", "shift+cmd+z", "cmd+x", "cmd+c", "cmd+v", "cmd+a", "cmd+g",
+    "cmd+space"
+]
+
+/// Reads keys such as "ctrl+opt+n". They need control, option or command, so that they can't
+/// take over plain typing.
+priv fn parse_keys(text: str) -> Option<Keys> {
+    let mods = ui.Mods {}
+    let key = ""
+    for part in std.text.split(text.lower(), "+") {
+        let word = part.trim()
+        match word {
+            "ctrl" | "control" => mods.ctrl = true
+            "opt" | "option" | "alt" => mods.opt = true
+            "cmd" | "command" => mods.cmd = true
+            "shift" => mods.shift = true
+            _ => {
+                if !key.is_empty() { return .None }
+                key = word.clone()
+            }
+        }
+    }
+    if !(mods.ctrl || mods.opt || mods.cmd) || key_code(key) is .None { return .None }
+    .Some(Keys { mods, key: move key })
+}
+
+priv fn key_code(key: str) -> Option<u32> {
+    for i in 0..NAMED.len() { if NAMED[i] == key { return .Some(NAMED_CODES[i].to_u32()) } }
+    if key.len() != 1 { return .None }
+    let at = CHARS.find(key) ?? return .None
+    .Some(CHAR_CODES[at].to_u32())
+}
+
+/// "ctrl+opt+n", always with the modifiers in the same order.
+priv fn keys_text(k: Keys) -> str {
+    let out = ""
+    if k.mods.ctrl { out.push("ctrl+") }
+    if k.mods.opt { out.push("opt+") }
+    if k.mods.shift { out.push("shift+") }
+    if k.mods.cmd { out.push("cmd+") }
+    out.push(k.key)
+    out
+}
+
+/// The same keys as the Mac menus show them, such as "⌃⌥N".
+priv fn keys_symbols(text: str) -> str {
+    let .Some(k) = parse_keys(text) else { return "" }
+    let out = ""
+    if k.mods.ctrl { out.push("⌃") }
+    if k.mods.opt { out.push("⌥") }
+    if k.mods.shift { out.push("⇧") }
+    if k.mods.cmd { out.push("⌘") }
+    out.push(match k.key { "return" => "↩", "left" => "←", "right" => "→", "down" => "↓", "up" => "↑", _ => k.key.upper() })
+    out
+}
+
+/// Why `text` can't run the command at `at`, or nothing if it can.
+priv fn keys_problem(bindings: Vec<Binding>, at: u64, text: str) -> str {
+    let .Some(k) = parse_keys(text) else { return "use cmd, ctrl or opt with a key" }
+    let wanted = keys_text(k)
+    // Option on its own types symbols, so it's only for keys that work everywhere.
+    if at >= BIND_LOCAL && !k.mods.cmd && !k.mods.ctrl { return "use cmd or ctrl with a key" }
+    for taken in RESERVED { if taken == wanted { return "$wanted belongs to macos" } }
+    for i in 0..bindings.len() {
+        if i != at && bindings[i].keys == wanted { return "$wanted is ${bindings[i].label}" }
+    }
+    ""
+}
+
+priv fn settings_path(directory: str) -> str { std.path.join(directory, "settings.json") }
+
+@derive(std.Json)
+priv struct Settings {
+    priv shortcut: Option<str> = .None
+    priv focus_shortcut: Option<str> = .None
+    /// Keys that differ from the standard ones, by action.
+    priv keys: Option<std.Map<str, str>> = .None
+}
+
+priv fn read_settings(directory: str) -> Option<Settings> needs { std.sys.Fs } {
+    let file = settings_path(directory)
+    try {
+        if !std.sys.Fs.exists(file)? { return .Some(Settings {}) }
+        Option.Some(std.json.decode<Settings>(std.sys.Fs.read_text(file)?)?)
+    } catch {
+        std.sys.IoError { .. } => .None
+        std.Malformed { .. } => .None
+        std.json.Bad { .. } => .None
+    }
+}
+
+/// Applies settings.json to `bindings`. Entries that can't be used keep their standard keys.
+/// Returns something to tell the person if any were skipped.
+priv fn load_bindings(mut bindings: Vec<Binding>, directory: str) -> str needs { std.sys.Fs } {
+    let .Some(saved) = read_settings(directory) else { return "settings.json can’t be read. Using the standard keys." }
+    let skipped = ""
+    // Set every command first, so two that trade keys don't look like a clash.
+    for i in 0..bindings.len() {
+        let wanted: Option<str> = if saved.keys is .Some(keys) { keys.lookup(bindings[i].action) } else { .None }
+        if (if i == BIND_TOGGLE { saved.shortcut } else if i == BIND_FOCUS { saved.focus_shortcut } else { wanted }) is .Some(text) {
+            if parse_keys(text) is .Some(k) { bindings[i].keys = keys_text(k) } else { skipped = bindings[i].label.clone() }
+        }
+    }
+    for i in 0..bindings.len() {
+        let keys = bindings[i].keys.clone()
+        if !keys_problem(bindings, i, keys).is_empty() {
+            skipped = bindings[i].label.clone()
+            bindings[i].keys = bindings[i].standard.clone()
+        }
+    }
+    if skipped.is_empty() { "" } else { "The keys for “$skipped” can’t be used. Check settings." }
+}
+
+/// Writes the keys to settings.json. A file that can't be read is left alone.
+priv fn save_bindings(bindings: Vec<Binding>, directory: str) -> bool needs { std.sys.Fs } {
+    if read_settings(directory) is .None { return false }
+    let keys: std.Map<str, str> = std.Map.new()
+    for i in BIND_LOCAL..bindings.len() {
+        if bindings[i].keys != bindings[i].standard { keys.insert(bindings[i].action.clone(), bindings[i].keys.clone()) }
+    }
+    let settings = Settings {
+        shortcut: .Some(bindings[BIND_TOGGLE].keys.clone()), focus_shortcut: .Some(bindings[BIND_FOCUS].keys.clone()),
+        keys: .Some(move keys)
+    }
+    let result = try { std.sys.Fs.write_atomic(settings_path(directory), "${std.json.encode(settings)}\n")? }
+    !(result is .Err)
+}
+
+/// Indexes into the bindings that match the search.
+priv fn matching_bindings(s: State) -> Vec<u64> {
+    let query = s.query.trim().lower()
+    let found: Vec<u64> = []
+    for i in 0..s.bindings.len() {
+        if query.is_empty() || s.bindings[i].label.contains(query) || s.bindings[i].keys.contains(query) { found.push(i) }
+    }
+    found
+}
+
+priv fn picked_binding(s: State) -> Option<u64> {
+    let found = matching_bindings(s)
+    if s.picked < found.len() { .Some(found[s.picked]) } else { .None }
+}
+
+/// Gives the command at `at` new keys, if it can have them.
+priv fn rebind(mut s: State, at: u64, text: str) needs { std.sys.Fs } {
+    let problem = keys_problem(s.bindings, at, text)
+    if !problem.is_empty() { s.hint = move problem; return }
+    let .Some(k) = parse_keys(text) else { return }
+    let before = std.mem.replace(mut s.bindings[at].keys, keys_text(k))
+    if save_bindings(s.bindings, s.directory) { s.hint = "saved" }
+    else {
+        s.bindings[at].keys = move before
+        s.hint = "can’t save settings.json"
+    }
+}

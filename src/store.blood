@@ -1,0 +1,330 @@
+namespace ichor;
+
+extern service Sqlite {
+    fn open(path: [u8]) -> u64 = "ichor_db_open"
+    fn close(db: u64) = "ichor_db_close"
+    fn roll_back(db: u64) = "ichor_db_roll_back"
+    fn prepare(db: u64, sql: [u8], mut used: u64) -> u64 = "ichor_db_prepare"
+    fn bind_int(stmt: u64, at: i32, value: i64) -> u32 = "ichor_db_bind_int"
+    fn bind_text(stmt: u64, at: i32, text: [u8]) -> u32 = "ichor_db_bind_text"
+    fn step(stmt: u64) -> i32 = "ichor_db_step"
+    fn int(stmt: u64, column: i32) -> i64 = "ichor_db_int"
+    fn text(stmt: u64, column: i32, mut out: [u8]) -> u64 = "ichor_db_text"
+    fn finalize(stmt: u64) = "ichor_db_finalize"
+}
+
+/// A database call failed. SQLite's own message is on stderr.
+@derive(Copy)
+priv struct StoreError {}
+
+priv enum Arg {
+    Int(i64)
+    Text(str)
+}
+
+/// The schema this build writes. A newer database is refused rather than damaged.
+priv const SCHEMA_VERSION: i64 = 3
+
+// Times are UTC milliseconds since 1970.
+priv const SCHEMA: str = "
+CREATE TABLE notes (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    body TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    edited_at INTEGER NOT NULL
+);
+CREATE TABLE tasks (
+    id INTEGER PRIMARY KEY,
+    note_id INTEGER NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    done INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    completed_at INTEGER,
+    due_on TEXT
+);
+CREATE INDEX tasks_by_note ON tasks(note_id, position);
+CREATE TABLE revisions (
+    id INTEGER PRIMARY KEY,
+    note_id INTEGER NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+    body TEXT NOT NULL,
+    edited_at INTEGER NOT NULL,
+    replaced_at INTEGER NOT NULL
+);
+CREATE INDEX revisions_by_note ON revisions(note_id, replaced_at);
+"
+
+/// Since version 3. A target of 0 goes by the checklist items with the goal's tag. `due_on` is only
+/// for the period "date".
+priv const GOALS_SCHEMA: str = "
+CREATE TABLE goals (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    target INTEGER NOT NULL,
+    period TEXT NOT NULL,
+    due_on TEXT,
+    created_at INTEGER NOT NULL,
+    archived_at INTEGER
+);
+CREATE TABLE goal_logs (
+    goal_id INTEGER NOT NULL REFERENCES goals(id) ON DELETE CASCADE,
+    day TEXT NOT NULL,
+    count INTEGER NOT NULL,
+    PRIMARY KEY (goal_id, day)
+) WITHOUT ROWID;
+"
+
+/// An edit after this long a pause keeps the version from before it.
+priv const PAUSE_MS: i64 = 300_000
+/// During steady typing, a version is kept this often.
+priv const VERSION_EVERY_MS: i64 = 600_000
+
+/// Runs one statement and hands each row to `each`.
+priv fn query(db: u64, sql: str, args: Vec<Arg>, each: |u64| -> () from { each })
+    needs { Sqlite }
+    fails { StoreError }
+{
+    let used: u64 = 0
+    let stmt = Sqlite.prepare(db, sql, mut used)
+    if stmt == 0 { fail StoreError {} }
+    defer Sqlite.finalize(stmt)
+    let at: i32 = 1
+    for arg in args {
+        let bound = match arg {
+            .Int(n) => Sqlite.bind_int(stmt, at, n)
+            .Text(text) => Sqlite.bind_text(stmt, at, text)
+        }
+        if bound == 0 { fail StoreError {} }
+        at += 1
+    }
+    loop {
+        let state = Sqlite.step(stmt)
+        if state < 0 { fail StoreError {} }
+        if state == 0 { return }
+        each(stmt)
+    }
+}
+
+priv fn run(db: u64, sql: str, args: Vec<Arg>) needs { Sqlite } fails { StoreError } {
+    query(db, sql, args) { _row => }?
+}
+
+/// Runs each statement in `sql`.
+priv fn run_script(db: u64, sql: str) needs { Sqlite } fails { StoreError } {
+    let rest = sql.trim().clone()
+    while !rest.is_empty() {
+        let used: u64 = 0
+        let stmt = Sqlite.prepare(db, rest, mut used)
+        if stmt == 0 { fail StoreError {} }
+        let state = Sqlite.step(stmt)
+        Sqlite.finalize(stmt)
+        if state < 0 { fail StoreError {} }
+        rest = rest[used..rest.len()].trim().clone()
+    }
+}
+
+priv fn column_text(row: u64, column: i32) -> str needs { Sqlite } {
+    let bytes: Vec<u8> = Vec.filled(4096, 0u8)
+    loop {
+        let n = Sqlite.text(row, column, mut bytes[..])
+        if n <= bytes.len() { return std.text.from_utf8_lossy(bytes[0..n]) }
+        bytes = Vec.filled(n, 0u8)
+    }
+}
+
+/// The first column of the first row.
+priv fn query_int(db: u64, sql: str, args: Vec<Arg>) -> Option<i64> needs { Sqlite } fails { StoreError } {
+    let found: Option<i64> = .None
+    query(db, sql, args) { row => if found is .None { found = .Some(Sqlite.int(row, 0)) } }?
+    found
+}
+
+priv fn now_ms() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }
+
+/// Opens the database file and sets it up for durable saves.
+priv fn open_store(path: str) -> u64 needs { Sqlite } fails { StoreError } {
+    let db = Sqlite.open(path)
+    if db == 0 { fail StoreError {} }
+    let ready: Result<(), StoreError> = try {
+        run_script(db, "PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON;")?
+    }
+    if ready is .Err(_) { Sqlite.close(db); fail StoreError {} }
+    db
+}
+
+/// Every note, most recently edited first.
+priv fn stored_notes(db: u64) -> Vec<Note> needs { Sqlite, std.sys.Clock } fails { StoreError } {
+    let notes: Vec<Note> = []
+    query(db, "SELECT name, body, edited_at FROM notes ORDER BY edited_at DESC, id DESC", []) { row =>
+        let edited_at = Sqlite.int(row, 2)
+        notes.push(Note {
+            name: column_text(row, 0), text: column_text(row, 1), edited_at, edited: local_day(edited_at)
+        })
+    }?
+    notes
+}
+
+/// Saves a note with its tasks and history, all or nothing.
+priv fn store_note(db: u64, name: str, text: str, now: i64) needs { Sqlite } fails { StoreError } {
+    run(db, "BEGIN IMMEDIATE", [])?
+    let saved: Result<(), StoreError> = try {
+        write_note(db, name, text, now)?
+        run(db, "COMMIT", [])?
+    }
+    if saved is .Err(_) {
+        Sqlite.roll_back(db)
+        fail StoreError {}
+    }
+}
+
+/// The body of `store_note`. Call inside a transaction.
+priv fn write_note(db: u64, name: str, text: str, now: i64) needs { Sqlite } fails { StoreError } {
+    if query_int(db, "SELECT id FROM notes WHERE name = ?", [.Text(name.clone())])? is .Some(id) {
+        run(db, "
+            INSERT INTO revisions (note_id, body, edited_at, replaced_at)
+            SELECT id, body, edited_at, ?2 FROM notes
+            WHERE id = ?1 AND trim(body) <> '' AND body <> ?5 AND (?2 - edited_at >= ?3 OR ?2 - coalesce(
+                (SELECT max(replaced_at) FROM revisions WHERE note_id = ?1), created_at) >= ?4)",
+            [.Int(id), .Int(now), .Int(PAUSE_MS), .Int(VERSION_EVERY_MS), .Text(text.clone())])?
+        run(db, "UPDATE notes SET body = ?, edited_at = ? WHERE id = ?", [.Text(text.clone()), .Int(now), .Int(id)])?
+        write_tasks(db, id, text, now)?
+    } else {
+        run(db, "INSERT INTO notes (name, body, created_at, edited_at) VALUES (?1, ?2, ?3, ?3)",
+            [.Text(name.clone()), .Text(text.clone()), .Int(now)])?
+        let id = query_int(db, "SELECT last_insert_rowid()", [])? ?? fail StoreError {}
+        write_tasks(db, id, text, now)?
+    }
+}
+
+priv struct StoredTask {
+    priv id: i64
+    priv title: str
+    priv done: bool
+    priv used: bool = false
+}
+
+/// Brings a note's task rows in line with its checklist. A task keeps its row, and so whatever
+/// gets attached to it, when it's checked, moved or reworded.
+priv fn write_tasks(db: u64, note: i64, text: str, now: i64) needs { Sqlite } fails { StoreError } {
+    let old: Vec<StoredTask> = []
+    query(db, "SELECT id, title, done FROM tasks WHERE note_id = ? ORDER BY position", [.Int(note)]) { row =>
+        old.push(StoredTask { id: Sqlite.int(row, 0), title: column_text(row, 1), done: Sqlite.int(row, 2) != 0 })
+    }?
+    let tasks = tasks_in(text)
+    let found: Vec<Option<u64>> = []
+    for task in tasks {
+        let at: Option<u64> = .None
+        for i in 0..old.len() {
+            if at is .None && !old[i].used && old[i].title == task.title { at = .Some(i) }
+        }
+        if at is .Some(i) { old[i].used = true }
+        found.push(at)
+    }
+    // An unmatched task that follows a known one took the place of the row that came after it.
+    let next: u64 = 0
+    for i in 0..tasks.len() {
+        if found[i] is .None && next < old.len() && !old[next].used {
+            old[next].used = true
+            found[i] = .Some(next)
+        }
+        if found[i] is .Some(at) { next = at + 1 }
+    }
+    for task in old {
+        if !task.used { run(db, "DELETE FROM tasks WHERE id = ?", [.Int(task.id)])? }
+    }
+    for i in 0..tasks.len() {
+        let done: i64 = if tasks[i].done { 1 } else { 0 }
+        let due = due_in(tasks[i].title) ?? ""
+        if found[i] is .Some(at) {
+            run(db, "UPDATE tasks SET position = ?2, title = ?3, done = ?4, due_on = nullif(?6, ''),
+                completed_at = CASE WHEN ?4 = 0 THEN NULL WHEN done = 1 THEN completed_at ELSE ?5 END WHERE id = ?1",
+                [.Int(old[at].id), .Int(i.to_i64()), .Text(tasks[i].title.clone()), .Int(done), .Int(now), .Text(due)])?
+        } else {
+            run(db, "INSERT INTO tasks (note_id, position, title, done, created_at, completed_at, due_on)
+                VALUES (?1, ?2, ?3, ?4, ?5, CASE WHEN ?4 = 1 THEN ?5 END, nullif(?6, ''))",
+                [.Int(note), .Int(i.to_i64()), .Text(tasks[i].title.clone()), .Int(done), .Int(now), .Text(due)])?
+        }
+    }
+}
+
+priv fn delete_note(db: u64, name: str) needs { Sqlite } fails { StoreError } {
+    run(db, "DELETE FROM notes WHERE name = ?", [.Text(name.clone())])?
+}
+
+/// Creates the tables in a new database and copies in what earlier versions saved as files.
+/// Either all of it lands or none does, so a failed import runs again at the next launch.
+/// Returns something to tell the person, if anything went wrong along the way.
+priv fn set_up(db: u64, directory: str, today: str) -> str
+    needs { Sqlite, std.sys.Fs, std.sys.Clock }
+    fails { StoreError }
+{
+    let version = query_int(db, "PRAGMA user_version", [])? ?? 0
+    if version == SCHEMA_VERSION { return "" }
+    if version < 0 || version > SCHEMA_VERSION { fail StoreError {} }
+    run(db, "BEGIN IMMEDIATE", [])?
+    let done: Result<str, StoreError> = try {
+        let notice = if version == 1 { add_due_dates(db)?; "" } else if version == 2 { "" } else { run_script(db, SCHEMA)?; import_files(db, directory, today) catch {
+            StoreError {} => fail StoreError {}
+            std.sys.IoError { .. } => fail StoreError {}
+        }
+        }
+        if version < 3 { run_script(db, GOALS_SCHEMA)? }
+        run(db, "PRAGMA user_version = $SCHEMA_VERSION", [])?
+        run(db, "COMMIT", [])?
+        move notice
+    }
+    match move done {
+        .Ok(notice) => move notice
+        .Err(_) => {
+            Sqlite.roll_back(db)
+            fail StoreError {}
+        }
+    }
+}
+
+/// Version 1 had no due dates.
+priv fn add_due_dates(db: u64) needs { Sqlite, std.sys.Clock } fails { StoreError } {
+    run(db, "ALTER TABLE tasks ADD COLUMN due_on TEXT", [])?
+    for note in stored_notes(db)? {
+        let id = query_int(db, "SELECT id FROM notes WHERE name = ?", [.Text(note.name.clone())])? ?? fail StoreError {}
+        write_tasks(db, id, note.text, note.edited_at)?
+    }
+}
+
+/// Copies the Markdown notes, or the older to-do list if there are none. The files stay put.
+priv fn import_files(db: u64, directory: str, today: str) -> str
+    needs { Sqlite, std.sys.Fs, std.sys.Clock }
+    fails { StoreError, std.sys.IoError }
+{
+    let folder = std.path.join(directory, "notes")
+    if !std.sys.Fs.exists(folder)? {
+        let trouble = "Couldn’t import your old tasks."
+        let text = try { old_tasks(directory)? } catch {
+            std.sys.IoError { .. } => return trouble
+            std.Malformed { .. } => return trouble
+            std.json.Bad { .. } => return trouble
+        }
+        if !text.is_empty() { write_note(db, today, text, now_ms())? }
+        return ""
+    }
+    for entry in std.sys.Fs.list(folder)? {
+        if entry.name.starts_with(".") || !entry.name.ends_with(".md") { continue }
+        let path = std.path.join(folder, entry.name)
+        let modified = std.sys.Fs.stat(path)?.modified.ns / 1_000_000
+        let text = std.text.from_utf8_lossy(std.sys.Fs.read(path)?)
+        if !is_blank(text) { write_note(db, entry.name[0..entry.name.len() - 3].clone(), text, modified)? }
+    }
+    ""
+}
+
+/// Writes every note as Markdown, plus a copy of the database, into a new folder.
+priv fn export_all(db: u64, folder: str) needs { Sqlite, std.sys.Fs, std.sys.Clock } fails { StoreError, std.sys.IoError } {
+    let notes = std.path.join(folder, "notes")
+    std.sys.Fs.make_dir_all(notes)?
+    for note in stored_notes(db)? {
+        std.sys.Fs.write_atomic(std.path.join(notes, "${note.name}.md"), note.text)?
+    }
+    // Includes what's still in the -wal file, which copying the .db alone would miss.
+    run(db, "VACUUM INTO ?", [.Text(std.path.join(folder, "ichor.db"))])?
+}

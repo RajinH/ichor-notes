@@ -1,0 +1,19 @@
+Package {
+    name: "ichor"
+    entry: "ichor.main"
+    toolchain: "0.0.26"
+    caps: [.Fs, .Env, .Clock]
+    test_caps: [.Fs, .Clock]
+    ffi: Ffi {
+        symbols: ["ichor_view_draw", "ichor_hot_*", "ichor_notes_*", "ichor_db_*"]
+        macos: Link {
+            c_sources: ["native/live_loader.c", "native/notes_host.m", "native/sqlite_shim.c"]
+            libs: ["sqlite3"]
+            c_flags: ["-fobjc-arc"]
+            frameworks: ["AppKit"]
+        }
+    }
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+    ]
+}
