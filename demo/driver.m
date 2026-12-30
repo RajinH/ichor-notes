@@ -28,7 +28,8 @@ static void key(NSArray<NSString *> *words) {
         @"left": @[@"\uF702", @123], @"right": @[@"\uF703", @124], @"down": @[@"\uF701", @125], @"up": @[@"\uF700", @126],
         @"a": @[@"a", @0], @"d": @[@"d", @2], @"f": @[@"f", @3], @"g": @[@"g", @5], @"q": @[@"q", @12], @"t": @[@"t", @17], @"p": @[@"p", @35],
         @"k": @[@"k", @40], @"n": @[@"n", @45], @",": @[@",", @43] };
-    NSEventModifierFlags mods = ([words containsObject:@"cmd"] ? NSEventModifierFlagCommand : 0) | ([words containsObject:@"shift"] ? NSEventModifierFlagShift : 0);
+    NSEventModifierFlags mods = ([words containsObject:@"cmd"] ? NSEventModifierFlagCommand : 0) | ([words containsObject:@"shift"] ? NSEventModifierFlagShift : 0)
+        | ([words containsObject:@"opt"] ? NSEventModifierFlagOption : 0);
     NSArray *known = codes[words[1]];
     if (known) press(known[0], [known[1] unsignedShortValue], mods);
     else fprintf(stderr, "driver.m doesn't know the key %s\n", words[1].UTF8String);

@@ -422,6 +422,7 @@ test "reading and showing keys" {
     assert keys_problem(all, 2, "cmd+t") == "cmd+t is today's note"
     assert !keys_problem(all, 2, "cmd+c").is_empty()
     assert !keys_problem(all, 2, "opt+n").is_empty()
+    assert keys_problem(all, 2, "opt+up") == "opt+up is move item up"
     assert keys_problem(all, 0, "opt+n") == ""
 }
 

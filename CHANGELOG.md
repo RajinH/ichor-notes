@@ -2,6 +2,10 @@
 
 Each release's section here becomes its notes on GitHub.
 
+## 0.2.0
+
+- ⌥↑ and ⌥↓ move a list item, and everything indented under it, up or down
+
 ## 0.1.0
 
 The first public release.

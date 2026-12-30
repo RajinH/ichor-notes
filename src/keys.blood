@@ -33,6 +33,8 @@ priv fn default_bindings() -> Vec<Binding> {
         ("newer", "newer note", "cmd+]"),
         ("settings", "settings", "cmd+,"),
         ("done", "done or not done", "cmd+return"),
+        ("up", "move item up", "opt+up"),
+        ("down", "move item down", "opt+down"),
         ("task", "task on or off", "cmd+l"),
         ("due", "due date", "cmd+d"),
         ("link", "add or edit link", "cmd+k"),
@@ -130,8 +132,8 @@ priv fn keys_symbols(text: str) -> str {
 priv fn keys_problem(bindings: Vec<Binding>, at: u64, text: str) -> str {
     let .Some(k) = parse_keys(text) else { return "use cmd, ctrl or opt with a key" }
     let wanted = keys_text(k)
-    // Option on its own types symbols, so it's only for keys that work everywhere.
-    if at >= BIND_LOCAL && !k.mods.cmd && !k.mods.ctrl { return "use cmd or ctrl with a key" }
+    // Option on its own types symbols, so it's only for arrows and keys that work everywhere.
+    if at >= BIND_LOCAL && !k.mods.cmd && !k.mods.ctrl && k.key != "up" && k.key != "down" { return "use cmd or ctrl with a key" }
     for taken in RESERVED { if taken == wanted { return "$wanted belongs to macos" } }
     for i in 0..bindings.len() {
         if i != at && bindings[i].keys == wanted { return "$wanted is ${bindings[i].label}" }

@@ -1228,6 +1228,129 @@ static void search_tag(NSString *tag);
     [self setMarker:[self markerAtCaret] == L'☐' ? @"☑ " : @"☐ "];
 }
 
+#pragma mark Moving items
+
+// Each line's text, and how far in it is: an item's indent, or -1 for other text and -2 for code.
+- (NSArray<NSString *> *)lines:(NSMutableArray<NSNumber *> *)depths {
+    NSArray<NSString *> *lines = [self.string componentsSeparatedByString:@"\n"];
+    NSArray<NSValue *> *blocks = self.codeBlocks;
+    NSUInteger at = 0, block = 0;
+    for (NSString *line in lines) {
+        while (block < blocks.count && NSMaxRange(blocks[block].rangeValue) <= at) block++;
+        NSInteger depth = -1;
+        NSTextCheckingResult *m = [regex(kListLine) firstMatchInString:line options:0 range:NSMakeRange(0, line.length)];
+        if (block < blocks.count && blocks[block].rangeValue.location <= at) depth = -2;
+        else if (m && [line characterAtIndex:[m rangeAtIndex:2].location] != '>') {
+            depth = 0;
+            for (NSUInteger i = 0; i < [m rangeAtIndex:1].length; i++) depth += [line characterAtIndex:i] == '\t' ? 4 : 1;
+        }
+        [depths addObject:@(depth)];
+        at += line.length + 1;
+    }
+    return lines;
+}
+
+// The lines of the caret or selection, counted from 0. A selection that ends at the start of a
+// line leaves that line out.
+- (NSRange)pickedLines {
+    NSRange picked = self.selectedRange;
+    NSUInteger first = 0, last = 0, end = NSMaxRange(picked) - (picked.length > 0);
+    for (NSUInteger i = 0; i < end; i++) {
+        if ([self.string characterAtIndex:i] != '\n') continue;
+        if (i < picked.location) first++;
+        last++;
+    }
+    return NSMakeRange(first, last - first + 1);
+}
+
+// Whether every selected line is a checklist, bullet or numbered item.
+- (BOOL)onItem {
+    if (self.picker || self.list || self.hasMarkedText) return NO;
+    NSMutableArray<NSNumber *> *depths = [NSMutableArray array];
+    (void)[self lines:depths];
+    NSRange picked = [self pickedLines];
+    for (NSUInteger i = picked.location; i < NSMaxRange(picked); i++) if (depths[i].integerValue < 0) return NO;
+    return YES;
+}
+
+// Moves the item and everything indented under it past the next item at its level. At the end of
+// its group, an indented item goes to the neighboring parent, and one at the edge steps over text.
+- (void)moveItem:(BOOL)up {
+    if (![self onItem]) return;
+    NSMutableArray<NSNumber *> *depths = [NSMutableArray array];
+    NSArray<NSString *> *lines = [self lines:depths];
+    NSInteger (^depth)(NSUInteger) = ^(NSUInteger i) { return i < depths.count ? depths[i].integerValue : (NSInteger)-1; };
+    NSRange picked = [self pickedLines];
+    NSUInteger first = picked.location, end = NSMaxRange(picked);
+    NSInteger level = depth(first);
+    for (NSUInteger i = first; i < end; i++) level = MIN(level, depth(i));
+    while (depth(end) > level) end++;
+
+    // The lines to change places with.
+    NSUInteger from = up ? first : end, to = from;
+    if (up) {
+        if (!first) return;
+        from--;
+        if (depth(from) >= level) while (from > 0 && depth(from) > level && depth(from - 1) >= level) from--;
+        else if (depth(from) >= 0) { if (!from || depth(from - 1) < 0) return; } // Its parent, which needs an item above.
+        else if (level > 0) return;
+        else while (depth(from) == -2 && from > 0 && depth(from - 1) == -2) from--;
+        if (!from && depth(0) < 0) return; // The first line is the note's title.
+    } else {
+        if (end >= lines.count) return;
+        to++;
+        if (depth(from) >= 0) { if (depth(from) == level) while (depth(to) > level) to++; }
+        else if (level > 0) return;
+        else while (depth(from) == -2 && depth(to) == -2) to++;
+    }
+
+    NSRange mine = NSMakeRange(first, end - first), other = NSMakeRange(from, to - from);
+    NSRange all = NSUnionRange(mine, other);
+    NSMutableArray<NSString *> *swapped = [[lines subarrayWithRange:up ? mine : other] mutableCopy];
+    [swapped addObjectsFromArray:[lines subarrayWithRange:up ? other : mine]];
+
+    // Numbers stay in order: the first numbered line keeps the first number, and so on.
+    NSString *numbered = @"^[ \\t]*(\\d+)\\. ";
+    NSString *(^number)(NSString *) = ^NSString *(NSString *line) {
+        NSTextCheckingResult *m = [regex(numbered) firstMatchInString:line options:0 range:NSMakeRange(0, line.length)];
+        return m ? [line substringWithRange:[m rangeAtIndex:1]] : nil;
+    };
+    NSMutableArray<NSString *> *numbers = [NSMutableArray array];
+    for (NSUInteger i = all.location; i < NSMaxRange(all); i++) if (depth(i) == level && number(lines[i])) [numbers addObject:number(lines[i])];
+    NSUInteger next = 0;
+    for (NSUInteger i = 0; i < swapped.count; i++) {
+        NSUInteger was = up ? (i < mine.length ? first + i : from + i - mine.length) : (i < other.length ? from + i : first + i - other.length);
+        if (depth(was) != level || !number(swapped[i])) continue;
+        NSRange digits = [swapped[i] rangeOfString:number(swapped[i])];
+        swapped[i] = [swapped[i] stringByReplacingCharactersInRange:digits withString:numbers[next++]];
+    }
+
+    // The caret keeps its place in the words, measured from the end of its line.
+    NSUInteger (^start)(NSArray<NSString *> *, NSUInteger) = ^(NSArray<NSString *> *of, NSUInteger line) {
+        NSUInteger at = 0;
+        for (NSUInteger i = 0; i < line; i++) at += of[i].length + 1;
+        return at;
+    };
+    NSUInteger begin = start(lines, all.location), shift = up ? 0 : other.length;
+    NSRange selected = self.selectedRange;
+    NSUInteger ends[2] = { selected.location, NSMaxRange(selected) };
+    for (int e = 0; e < 2; e++) {
+        NSUInteger line = first, at = start(lines, first);
+        while (line + 1 < end && ends[e] > at + lines[line].length) at += lines[line++].length + 1;
+        NSUInteger after = at + lines[line].length - MIN(ends[e], at + lines[line].length);
+        NSUInteger now = shift + line - first;
+        ends[e] = begin + start(swapped, now) + swapped[now].length - MIN(after, swapped[now].length);
+    }
+
+    NSUInteger length = start(lines, NSMaxRange(all)) - begin - 1;
+    [self breakUndoCoalescing];
+    [self replace:NSMakeRange(begin, length) with:[swapped componentsJoinedByString:@"\n"]];
+    self.selectedRange = NSMakeRange(ends[0], ends[1] - ends[0]);
+    [self scrollRangeToVisible:self.selectedRange];
+}
+- (void)moveItemUp:(id)sender { (void)sender; [self moveItem:YES]; }
+- (void)moveItemDown:(id)sender { (void)sender; [self moveItem:NO]; }
+
 - (void)toggleQuote:(id)sender {
     (void)sender;
     [self setMarker:[self markerAtCaret] == '>' ? @"" : @"> "];
@@ -1721,6 +1844,8 @@ static const struct { NSString *title, *action; NSInteger tag; BOOL separated; u
     { @"Newer Note", @"newerNote:", 0, NO, 0 },
     { @"Settings…", @"openSettings:", 0, NO, 0 },
     { @"Mark as Done or Not Done", @"toggleDone:", 0, YES, 0 },
+    { @"Move Item Up", @"moveItemUp:", 0, NO, 0 },
+    { @"Move Item Down", @"moveItemDown:", 0, NO, 0 },
     { @"Checklist Item", @"toggleTask:", 0, NO, 0 },
     { @"Due Date", @"addDue:", 0, NO, 0 },
     { @"Add or Edit Link", @"addLink:", 0, NO, 0 },
@@ -2027,12 +2152,16 @@ static NSString *key_of(NSEvent *event) {
         post(CommandCaptured);
         return nil;
     }
-    if (!(mods & (1 | 8))) return event;
+    if (!(mods & (1 | 4 | 8))) return event;
     NSNumber *slot = self.keys[key_name(key, mods)];
     // Command-plus is Command-equals with Shift.
     if (!slot && [key isEqual:@"="] && (mods & 2)) slot = self.keys[key_name(key, mods & ~2u)];
     if (!slot) return event;
     NSMenuItem *item = self.commands[slot.unsignedIntegerValue].firstObject;
+    // Outside a list, Option-arrows move the caret by paragraph as they do everywhere else.
+    // It goes straight to the editor, because the menu would take it.
+    if ((item.action == @selector(moveItemUp:) || item.action == @selector(moveItemDown:))
+        && self.window.firstResponder == self.editor && ![self.editor onItem]) { [self.editor keyDown:event]; return nil; }
     BOOL done = item.target ? [NSApp sendAction:item.action to:item.target from:item]
                             : [self.window.firstResponder tryToPerform:item.action with:item];
     return done ? nil : event;

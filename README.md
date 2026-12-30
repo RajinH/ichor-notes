@@ -29,6 +29,12 @@ Markdown is styled as you type. `@fri` becomes a due date, `@mara` becomes a tag
 
 <p align="center"><img src="docs/images/capture.gif" width="640" alt="Typing a release checklist with a due date, a tag and a Linear link, then ticking an item off"></p>
 
+### Put things in order
+
+⌥↑ and ⌥↓ move an item, and everything indented under it.
+
+<p align="center"><img src="docs/images/arrange.gif" width="640" alt="Moving checklist items up and down, with their nested items"></p>
+
 ### Find a line from half-remembered words
 
 ⇧⌘F searches every line of every note. Skip letters, mix up the word order, or narrow it to a tag.
@@ -87,6 +93,7 @@ Ichor has no Dock icon. Look for the drop in the menu bar.
 | ⇧⌘D | Priority view |
 | ⇧⌘G | Goals and habits |
 | ⌘↩ | Tick off the item |
+| ⌥↑, ⌥↓ | Move an item up or down |
 | ⌘K | Add a link |
 | ⌘, | Settings, where you can change the keys |
 

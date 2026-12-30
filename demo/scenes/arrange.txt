@@ -1,0 +1,29 @@
+size 640 440
+key n cmd
+wait 0.4
+type # Release day
+key return
+type [] Post the changelog
+key return
+type Tag the build
+key return
+key tab
+type Bump the version
+key return
+type Run the battery test
+wait 0.4
+record
+say ⌥↑  moves an item up
+wait 1
+key up opt
+wait 1.2
+say ⌥↓  and back down
+key down opt
+wait 1
+key up
+key up
+wait 0.6
+say What's indented under it comes along
+key up opt
+wait 1.8
+stop

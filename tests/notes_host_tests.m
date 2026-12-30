@@ -53,6 +53,52 @@ static void check(const char *name, BOOL passed) {
     printf("%s %s\n", passed ? "ok   " : "FAIL ", name);
 }
 
+static void move_item(const char *name, NSString *before, NSString *word, BOOL up, NSString *after) {
+    NotesTextView *editor = load(before);
+    editor.selectedRange = NSMakeRange([editor.string rangeOfString:word].location, 0);
+    if (up) [editor moveItemUp:nil];
+    else [editor moveItemDown:nil];
+    expect(name, after);
+    if (editor.selectedRange.location == [editor.string rangeOfString:word].location) return;
+    g_failures++;
+    printf("FAIL  %s: the caret left its word\n", name);
+}
+
+static void test_moving(void) {
+    move_item("an item moves up", @"- [ ] a\n- [x] b", @"b", YES, @"- [x] b\n- [ ] a");
+    move_item("an item moves down", @"- [ ] a\n- [x] b\n- [ ] c", @"a", NO, @"- [x] b\n- [ ] a\n- [ ] c");
+    move_item("what's under it comes along", @"- [ ] a\n    - [x] b\n        - c\n- [ ] d", @"a", NO, @"- [ ] d\n- [ ] a\n    - [x] b\n        - c");
+    move_item("it goes past all of the item above", @"- [ ] a\n    - [x] b\n        - c\n- [ ] d", @"d", YES, @"- [ ] d\n- [ ] a\n    - [x] b\n        - c");
+    move_item("indented items change places", @"- a\n    - b\n        - c\n    - d\n- e", @"d", YES, @"- a\n    - d\n    - b\n        - c\n- e");
+    move_item("a first child goes to the parent above", @"- a\n    - b\n- c\n    - d", @"d", YES, @"- a\n    - b\n    - d\n- c");
+    move_item("a last child goes to the parent below", @"- a\n    - b\n    - d\n- c", @"d", NO, @"- a\n    - b\n- c\n    - d");
+    move_item("a first child stays under the only parent", @"# T\n- a\n    - b", @"b", YES, @"# T\n- a\n    - b");
+    move_item("a last child stays in its list", @"- a\n    - b\n\nText", @"b", NO, @"- a\n    - b\n\nText");
+    move_item("an item can go to another section", @"- one\n## Later\n- b", @"one", NO, @"## Later\n- one\n- b");
+    move_item("an item stays below the title", @"# Title\n- a", @"a", YES, @"# Title\n- a");
+    move_item("the first line stays", @"- a\n- b", @"a", YES, @"- a\n- b");
+    move_item("the last line stays", @"- a\n- b", @"b", NO, @"- a\n- b");
+    move_item("code is stepped over whole", @"- a\n```\n- x\n\ny\n```\nb", @"a", NO, @"```\n- x\n\ny\n```\n- a\nb");
+    move_item("code is stepped over whole, going up", @"T\n```\n- x\n```\n- a", @"a", YES, @"T\n- a\n```\n- x\n```");
+    move_item("numbers stay in order", @"9. a\n10. b", @"b", YES, @"9. b\n10. a");
+    move_item("a trailing line stays last", @"- a\n- b\n", @"a", NO, @"- b\n- a\n");
+
+    NotesTextView *editor = load(@"- a\n- b\n- c\n- d");
+    editor.selectedRange = NSMakeRange(6, 5); // From "b" to the "c".
+    NSString *picked = [editor.string substringWithRange:editor.selectedRange];
+    [editor moveItemUp:nil];
+    expect("selected items move together", @"- b\n- c\n- a\n- d");
+    check("and stay selected", [[editor.string substringWithRange:editor.selectedRange] isEqual:picked]);
+    [editor.undoManager undo];
+    if (editor.undoManager) expect("undo puts them back", @"- a\n- b\n- c\n- d");
+    for (NSString *text in @[@"Text", @"> Quote", @"", @"```\n- x\n```"]) {
+        editor = load(text);
+        editor.selectedRange = NSMakeRange(MIN(text.length, 5u), 0);
+        check("other lines keep the usual Option-arrows", ![editor onItem]);
+    }
+}
+
+
 // Without a window, AppKit doesn't type what the editor leaves to it, so this does.
 static void press(NotesTextView *editor, unsigned short code, NSEventModifierFlags mods) {
     BOOL types = (code == 49 || code == 36) && (editor.list || editor.picker);
@@ -460,6 +506,7 @@ int main(void) {
         expect("the item after a done one starts open", @"- [x] a\n- [ ] b");
 
         test_goal_dates();
+        test_moving();
         NotesTextView *editor = load(@"- [ ] ab");
         editor.selectedRange = NSMakeRange(3, 0);
         type(editor, @"\n");
