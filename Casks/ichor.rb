@@ -1,6 +1,6 @@
 cask "ichor" do
-  version "0.3.0"
-  sha256 "daa66d22f7931088b8d55cbcf063cba31d80afa7365013905741ea3ffc2980f3"
+  version "0.4.0"
+  sha256 "034895953e61bfa9456b31461f2365296862eaa376c30e1094d419f735bdb1c0"
 
   url "https://github.com/RajinH/ichor-notes/releases/download/v#{version}/Ichor-#{version}-arm64.zip"
   name "Ichor"
