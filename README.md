@@ -38,9 +38,9 @@ Markdown is styled as you type. `@fri` becomes a due date, `@mara` becomes a tag
 
 ### Paste screenshots into notes
 
-⌘V puts a picture on its own line. Under a task, it moves with the task.
+⌘V puts a picture on its own line. Drag its edge to resize it. Under a task, it moves with the task.
 
-<p align="center"><img src="docs/images/paste.gif" width="640" alt="Pasting a map under a task, then moving another task above it"></p>
+<p align="center"><img src="docs/images/paste.gif" width="640" alt="Pasting a map under a task, resizing it, then moving another task above it"></p>
 
 ### Put things in order
 

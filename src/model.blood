@@ -152,6 +152,13 @@ priv fn is_picture(line: str) -> bool {
 
 priv fn is_blank(text: str) -> bool { first_words(text).is_empty() }
 
+/// A picture's description without the width after it: "A map|300" is "A map".
+priv fn without_width(text: str) -> str {
+    let end = text.len()
+    while end > 0 && text.byte(end - 1) >= '0' && text.byte(end - 1) <= '9' { end -= 1 }
+    if end > 0 && end < text.len() && text.byte(end - 1) == '|' { text[0..end - 1].clone() } else { text.clone() }
+}
+
 /// Leaves only the words of Markdown links: "[ABC-1](https://…) today" is "ABC-1 today". A
 /// picture is its description, or "image".
 priv fn without_links(text: str) -> str {
@@ -170,7 +177,9 @@ priv fn without_links(text: str) -> str {
         }
         let picture = start > 1 && rest.byte(start - 2) == '!'
         out.push(rest[0..if picture { start - 2 } else { start - 1 }])
-        out.push(if picture && start == middle { "image" } else { rest[start..middle] })
+        let words = rest[start..middle].clone()
+        if picture { words = without_width(words) }
+        out.push(if picture && words.is_empty() { "image" } else { words })
         rest = rest[middle + end + 1..rest.len()].clone()
     }
     out.push(rest)

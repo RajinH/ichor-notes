@@ -120,6 +120,27 @@ static void test_pictures(void) {
     picture.size = NSMakeSize(100, 4000);
     check("a tall one stops at a limit", [layout sizeOf:picture].height == zoomed(kPictureHeight));
 
+    editor = load([NSString stringWithFormat:@"%@\nafter", mark]);
+    [editor setWidth:120 ofPictureAt:0];
+    expect("resizing writes the width", [NSString stringWithFormat:@"![|120](images/%@)\nafter", name]);
+    check("and keeps the caret in place", editor.selectedRange.location == editor.string.length);
+    picture = [editor.textStorage attribute:kPictured atIndex:0 effectiveRange:NULL];
+    check("the picture takes it", NSEqualSizes([layout sizeOf:picture], NSMakeSize(zoomed(120), zoomed(60))));
+    [editor setWidth:300 ofPictureAt:0];
+    expect("again", [NSString stringWithFormat:@"![|300](images/%@)\nafter", name]);
+    [editor setWidth:0 ofPictureAt:0];
+    expect("and back to the usual size", [mark stringByAppendingString:@"\nafter"]);
+    editor = load([NSString stringWithFormat:@"![|300](images/%@)\nafter", name]);
+    [editor setWidth:80 ofPictureAt:0];
+    [editor.undoManager undo];
+    expect("undo brings the width back", [NSString stringWithFormat:@"![|300](images/%@)\nafter", name]);
+    editor = load([NSString stringWithFormat:@"![A|B|50](images/%@)", name]);
+    picture = [editor.textStorage attribute:kPictured atIndex:0 effectiveRange:NULL];
+    check("a width goes after a description", picture.width == 50);
+    editor = load([NSString stringWithFormat:@"- a\n![|50](images/%@)", name]);
+    [editor moveItemUp:nil];
+    expect("one with a width moves too", [NSString stringWithFormat:@"![|50](images/%@)\n- a", name]);
+
     NSPasteboard *board = [NSPasteboard pasteboardWithUniqueName];
     [board clearContents];
     [board setData:png forType:NSPasteboardTypePNG];

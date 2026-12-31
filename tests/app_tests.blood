@@ -824,6 +824,8 @@ test "pictures" {
     let mark = "![](images/0123456789abcdef.png)"
     assert is_picture("    $mark ") && !is_picture("$mark x") && !is_picture("[a](images/b.png)")
     assert without_links("$mark and ![A map](images/b.png) and [c](https://d.co)") == "image and A map and c"
+    assert without_links("![|300](images/b.png) ![A map|300](images/b.png) ![R2|D2](images/b.png)") == "image A map R2|D2"
+    assert is_picture("![|300](images/b.png)")
     assert note_title("note-1", "$mark\nTrip", "2026-12-30") == "Trip"
     assert note_title("note-1", "$mark\n", "2026-12-30") == "image"
     assert !is_blank(mark)

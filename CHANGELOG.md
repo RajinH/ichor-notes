@@ -5,6 +5,7 @@ Each release's section here becomes its notes on GitHub.
 ## 0.4.0
 
 - Paste pictures into notes with ⌘V: screenshots, pictures from the web, and picture files copied in Finder
+- Drag a picture's right edge to resize it
 
 ## 0.3.0
 

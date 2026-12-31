@@ -30,8 +30,9 @@ static NSString *const kHeading = @"^(#{1,6}) +";
 // [words](address). The loose one also matches a link that's still being filled in.
 static NSString *const kLink = @"\\[([^\\]\\n]+)\\]\\(((?:[a-zA-Z][a-zA-Z0-9+.\\-]*://|mailto:)[^\\s)]+)\\)";
 static NSString *const kLooseLink = @"(?<!!)\\[([^\\]\\n]*)\\]\\(([^)\\n]*)\\)";
-// A picture has a line to itself. The name has no slashes, so it can't lead out of the folder.
-static NSString *const kPicture = @"^([ \\t]*)!\\[[^\\]\\n]*\\]\\(images/([A-Za-z0-9_-][A-Za-z0-9._-]*)\\)[ \\t]*$";
+// A picture has a line to itself: ![](images/name.png), or ![|300](images/name.png) to make it 300
+// points wide. The name has no slashes, so it can't lead out of the folder.
+static NSString *const kPicture = @"^([ \\t]*)!\\[[^\\]\\n]*?(?:\\|(\\d{1,4}))?\\]\\(images/([A-Za-z0-9_-][A-Za-z0-9._-]*)\\)[ \\t]*$";
 static NSString *const kDue = @"(?<![\\w@])@(\\d{4}-\\d{2}-\\d{2})(?![\\w-])";
 // A tag such as "@raven". `tags_at` in search.blood reads the same ones.
 static NSString *const kTag = @"(?<![^\\s(])@(\\p{L}[\\p{L}\\p{N}_-]*)";
@@ -553,7 +554,7 @@ static void search_tag(NSString *tag);
 #pragma mark - Pictures
 
 static NSString *g_folder;
-static const CGFloat kPictureHeight = 360, kPictureGap = 4;
+static const CGFloat kPictureHeight = 360, kPictureGap = 4, kPictureLeast = 40;
 
 static NSString *picture_path(NSString *name) { return [[g_folder stringByAppendingPathComponent:@"images"] stringByAppendingPathComponent:name]; }
 
@@ -561,6 +562,8 @@ static NSString *picture_path(NSString *name) { return [[g_folder stringByAppend
 @property (nonatomic) NSString *name;
 // At 100%, in points.
 @property (nonatomic) NSSize size;
+// The width it was given, or 0.
+@property (nonatomic) CGFloat width;
 // The room its indent takes up.
 @property (nonatomic) CGFloat indent;
 @end
@@ -667,6 +670,8 @@ static BOOL has_picture(NSPasteboard *board) {
 
 // Draws the checkbox characters as "[ ]" and "[x]". The text underneath stays plain.
 @interface NotesLayoutManager : NSLayoutManager
+// The picture under the pointer.
+@property (nonatomic) NotePicture *held;
 @end
 
 @implementation NotesLayoutManager
@@ -704,7 +709,8 @@ static BOOL has_picture(NSPasteboard *board) {
 - (NSSize)sizeOf:(NotePicture *)picture {
     NSTextContainer *container = self.textContainers.firstObject;
     CGFloat room = MAX(zoomed(40), container.size.width - 2 * container.lineFragmentPadding - picture.indent);
-    CGFloat scale = MIN(zoomed(1), MIN(room / picture.size.width, zoomed(kPictureHeight) / picture.size.height));
+    CGFloat scale = MIN(picture.width > 0 ? zoomed(MAX(kPictureLeast, picture.width)) / picture.size.width
+        : MIN(zoomed(1), zoomed(kPictureHeight) / picture.size.height), room / picture.size.width);
     return NSMakeSize(MAX(1, round(picture.size.width * scale)), MAX(1, round(picture.size.height * scale)));
 }
 
@@ -718,6 +724,21 @@ static BOOL has_picture(NSPasteboard *board) {
     [image drawInRect:box fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1 respectFlipped:YES hints:nil];
     [rgb(kLook.frame) setStroke];
     [NSBezierPath strokeRect:NSInsetRect(box, 0.5, 0.5)];
+    if (picture != self.held) return;
+    // A grip on the edge that resizes it.
+    CGFloat tall = MIN(zoomed(36), NSHeight(box) / 2);
+    NSRect grip = NSMakeRect(NSMaxX(box) - zoomed(4), round(NSMidY(box) - tall / 2), zoomed(4), tall);
+    [rgb(kLook.back) setFill];
+    NSRectFill(NSInsetRect(grip, -1, -1));
+    [rgb(kLook.accent) setFill];
+    NSRectFill(grip);
+}
+
+// Where the picture on a line is, in the text's own coordinates.
+- (NSRect)boxOf:(NotePicture *)picture at:(NSUInteger)character {
+    NSRect line = [self lineFragmentRectForGlyphAtIndex:[self glyphIndexForCharacterAtIndex:character] effectiveRange:NULL];
+    NSPoint corner = NSMakePoint(round(self.textContainers.firstObject.lineFragmentPadding + picture.indent), round(NSMinY(line)));
+    return (NSRect){ corner, [self sizeOf:picture] };
 }
 
 - (void)drawGlyphsForGlyphRange:(NSRange)glyphs atPoint:(NSPoint)origin {
@@ -727,9 +748,8 @@ static BOOL has_picture(NSPasteboard *board) {
                               usingBlock:^(NotePicture *picture, NSRange range, BOOL *stop) {
         (void)stop;
         if (!picture) return;
-        NSRect line = [self lineFragmentRectForGlyphAtIndex:[self glyphIndexForCharacterAtIndex:range.location] effectiveRange:NULL];
-        CGFloat edge = self.textContainers.firstObject.lineFragmentPadding + picture.indent;
-        [self drawPicture:picture at:NSMakePoint(round(origin.x + edge), round(origin.y + NSMinY(line)))];
+        NSPoint corner = [self boxOf:picture at:range.location].origin;
+        [self drawPicture:picture at:NSMakePoint(round(origin.x + corner.x), round(origin.y + corner.y))];
     }];
     [self.textStorage enumerateAttribute:kCheckbox inRange:chars options:0
                               usingBlock:^(NSNumber *checked, NSRange range, BOOL *stop) {
@@ -1025,12 +1045,13 @@ static BOOL has_picture(NSPasteboard *board) {
     });
     each(kPicture, ^(NSTextCheckingResult *m) {
         if (blocked(m)) return;
-        NSString *name = [text substringWithRange:[m rangeAtIndex:2]];
+        NSString *name = [text substringWithRange:[m rangeAtIndex:3]];
         NSSize size = picture_size(name);
         BOOL shown = NSEqualSizes(size, NSZeroSize) || [self reveals:m.range.location];
         NotePicture *picture = [NotePicture new];
         picture.name = name;
         picture.size = size;
+        if ([m rangeAtIndex:2].location != NSNotFound) picture.width = [text substringWithRange:[m rangeAtIndex:2]].doubleValue;
         picture.indent = [m rangeAtIndex:1].length ? [[text substringWithRange:[m rangeAtIndex:1]] sizeWithAttributes:@{ NSFontAttributeName: base[NSFontAttributeName] }].width : 0;
         [storage removeAttribute:NSLinkAttributeName range:m.range];
         [storage addAttributes:@{ NSFontAttributeName: base[NSFontAttributeName], NSForegroundColorAttributeName: faint } range:m.range];
@@ -1495,8 +1516,9 @@ static BOOL has_picture(NSPasteboard *board) {
         NSInteger depth = -1;
         NSTextCheckingResult *m = [regex(kListLine) firstMatchInString:line options:0 range:NSMakeRange(0, line.length)];
         if (block < blocks.count && blocks[block].rangeValue.location <= at) depth = -2;
+        else if (m && [line characterAtIndex:[m rangeAtIndex:2].location] == '>') m = nil;
         else if (!m) m = [regex(kPicture) firstMatchInString:line options:0 range:NSMakeRange(0, line.length)]; // Pictures move like items.
-        if (depth != -2 && m && [line characterAtIndex:[m rangeAtIndex:2].location] != '>') {
+        if (depth != -2 && m) {
             depth = 0;
             for (NSUInteger i = 0; i < [m rangeAtIndex:1].length; i++) depth += [line characterAtIndex:i] == '\t' ? 4 : 1;
         }
@@ -1663,7 +1685,7 @@ static BOOL has_picture(NSPasteboard *board) {
 - (NSURL *)linkForCaret {
     NSUInteger caret = self.selectedRange.location;
     NSTextCheckingResult *picture = [self pictureAt:caret];
-    if (picture) return [NSURL fileURLWithPath:picture_path([self.string substringWithRange:[picture rangeAtIndex:2]])];
+    if (picture) return [NSURL fileURLWithPath:picture_path([self.string substringWithRange:[picture rangeAtIndex:3]])];
     NSTextCheckingResult *m = [self link:kLink at:caret];
     if (m) return [NSURL URLWithString:[self.string substringWithRange:[m rangeAtIndex:2]]];
     __block NSURL *found = nil;
@@ -1992,8 +2014,76 @@ static BOOL has_picture(NSPasteboard *board) {
     return at < self.string.length ? [self.textStorage attribute:kTagged atIndex:at effectiveRange:NULL] : nil;
 }
 
+// Where the picture under the pointer starts in the text, or not found. `edge` says whether the
+// pointer is on its right edge.
+- (NSUInteger)pictureUnder:(NSEvent *)event edge:(BOOL *)edge {
+    *edge = NO;
+    if (!self.pictured || self.string.length == 0) return NSNotFound;
+    NSPoint point = [self convertPoint:event.locationInWindow fromView:nil];
+    point.x -= self.textContainerOrigin.x;
+    point.y -= self.textContainerOrigin.y;
+    NotesLayoutManager *layout = (NotesLayoutManager *)self.layoutManager;
+    NSUInteger at = [layout characterIndexForGlyphAtIndex:[layout glyphIndexForPoint:point inTextContainer:self.textContainer]];
+    if (at >= self.string.length) return NSNotFound;
+    at = [self lineAt:at marker:NULL].location;
+    NotePicture *picture = at < self.string.length ? [self.textStorage attribute:kPictured atIndex:at effectiveRange:NULL] : nil;
+    if (!picture) return NSNotFound;
+    NSRect box = [layout boxOf:picture at:at];
+    *edge = fabs(point.x - NSMaxX(box)) <= 8 && point.y >= NSMinY(box) && point.y <= NSMaxY(box);
+    return *edge || NSPointInRect(point, box) ? at : NSNotFound;
+}
+
+- (void)holdPicture:(NotePicture *)picture {
+    NotesLayoutManager *layout = (NotesLayoutManager *)self.layoutManager;
+    if (layout.held == picture) return;
+    layout.held = picture;
+    self.needsDisplay = YES;
+}
+
+// Writes the width into the Markdown. 0 takes it out, which gives the picture its usual size.
+- (void)setWidth:(NSInteger)width ofPictureAt:(NSUInteger)location {
+    NSTextCheckingResult *m = [self pictureAt:location];
+    if (!m) return;
+    NSRange old = [m rangeAtIndex:2], caret = self.selectedRange;
+    NSString *new = width > 0 ? [NSString stringWithFormat:@"|%ld", (long)width] : @"";
+    if (old.location != NSNotFound) old = NSMakeRange(old.location - 1, old.length + 1);
+    else old = NSMakeRange([self.string rangeOfString:@"](images/" options:0 range:m.range].location, 0);
+    if ([[self.string substringWithRange:old] isEqual:new]) return;
+    [self breakUndoCoalescing];
+    [self replace:old with:new];
+    if (caret.location >= NSMaxRange(old)) caret.location += new.length - old.length;
+    else if (NSMaxRange(caret) > old.location) caret = NSMakeRange(old.location, 0);
+    self.selectedRange = caret;
+}
+
+// Follows the pointer until the button's released. The text only changes then, so it's one undo.
+- (void)resizePictureAt:(NSUInteger)at from:(NSEvent *)event {
+    if (event.clickCount == 2) { [self setWidth:0 ofPictureAt:at]; return; }
+    NotesLayoutManager *layout = (NotesLayoutManager *)self.layoutManager;
+    NotePicture *picture = [self.textStorage attribute:kPictured atIndex:at effectiveRange:NULL];
+    NSRange line = [self.string lineRangeForRange:NSMakeRange(at, 0)];
+    CGFloat start = event.locationInWindow.x, wide = [layout sizeOf:picture].width;
+    BOOL moved = NO;
+    [self holdPicture:picture];
+    while ((event = [self.window nextEventMatchingMask:NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp]).type == NSEventTypeLeftMouseDragged) {
+        CGFloat to = event.locationInWindow.x - start;
+        if (!moved && fabs(to) < 3) continue;
+        moved = YES;
+        picture.width = MAX(kPictureLeast, MIN(9999, round((wide + to) * 100 / g_zoom)));
+        // No wider than what fits, or dragging back would do nothing at first.
+        picture.width = MAX(kPictureLeast, round([layout sizeOf:picture].width * 100 / g_zoom));
+        [self fitPicture:picture on:line shown:[self reveals:line.location]];
+        self.needsDisplay = YES;
+        [NSCursor.resizeLeftRightCursor set];
+    }
+    if (moved) [self setWidth:(NSInteger)picture.width ofPictureAt:at];
+}
+
 - (void)mouseDown:(NSEvent *)event {
     [self closePicker];
+    BOOL edge;
+    NSUInteger pictured = [self pictureUnder:event edge:&edge];
+    if (edge) { [self resizePictureAt:pictured from:event]; return; }
     NSUInteger at = [self checkboxAt:event];
     NSString *tag = [self tagAt:event];
     if (tag) { search_tag(tag); return; }
@@ -2005,6 +2095,10 @@ static BOOL has_picture(NSPasteboard *board) {
 
 - (void)mouseMoved:(NSEvent *)event {
     [super mouseMoved:event];
+    BOOL edge;
+    NSUInteger at = [self pictureUnder:event edge:&edge];
+    [self holdPicture:at == NSNotFound ? nil : [self.textStorage attribute:kPictured atIndex:at effectiveRange:NULL]];
+    if (edge) { [NSCursor.resizeLeftRightCursor set]; return; }
     if ([self checkboxAt:event] != NSNotFound || [self tagAt:event]) [NSCursor.pointingHandCursor set];
 }
 

@@ -50,6 +50,8 @@ Type ```` ``` ```` on a line of its own, and the closing one is added below. Add
 
 ⌘V pastes a copied picture on a line of its own. It works with screenshots, pictures copied from a web page, and picture files copied in Finder. Under a list item, the picture is indented and moves with the item. Large pictures shrink to fit the window.
 
+Drag a picture's right edge to resize it, and double-click the edge to go back to its usual size. The width is in the Markdown, as in `![|300](images/….png)`, so you can type it too.
+
 Put the caret on a picture's line to see its Markdown. Backspace from there, or from the start of the line below, removes the picture. ⌘O opens it in its usual app.
 
 ## Tags

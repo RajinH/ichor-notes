@@ -10,7 +10,10 @@ key esc
 wait 0.3
 picture map.png
 key v cmd
-wait 1.6
+wait 1.4
+say Drag its edge to resize it
+drag 604 260 -190
+wait 1.2
 say Under a task, it moves with the task
 type [] Print the paper map
 wait 0.5

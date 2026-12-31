@@ -103,6 +103,22 @@ __attribute__((constructor)) static void start(void) {
             if ([line hasPrefix:@"wait "]) { [NSThread sleepForTimeInterval:[line substringFromIndex:5].doubleValue]; continue; }
             if ([line isEqual:@"record"]) { g_recording = YES; dispatch_group_async(recorder, dispatch_get_global_queue(0, 0), ^{ record(); }); continue; }
             if ([line isEqual:@"stop"]) { g_recording = NO; dispatch_group_wait(recorder, DISPATCH_TIME_FOREVER); continue; }
+            if ([line hasPrefix:@"drag "]) { // From x y, measured from the window's top left, and how far right.
+                NSArray<NSString *> *n = [line componentsSeparatedByString:@" "];
+                double x = n[1].doubleValue, y = n[2].doubleValue, by = n[3].doubleValue;
+                for (int i = -1; i <= 26; i++) {
+                    NSEventType type = i < 0 ? NSEventTypeMouseMoved : i == 0 ? NSEventTypeLeftMouseDown : i > 25 ? NSEventTypeLeftMouseUp : NSEventTypeLeftMouseDragged;
+                    dispatch_time_t now = DISPATCH_TIME_NOW;
+                    dispatch_after(now, dispatch_get_global_queue(0, 0), ^{
+                        NSWindow *w = panel();
+                        NSPoint at = NSMakePoint(x + by * MAX(0, MIN(i, 25)) / 25, NSHeight(w.frame) - y);
+                        [NSApp postEvent:[NSEvent mouseEventWithType:type location:at modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime
+                            windowNumber:w.windowNumber context:nil eventNumber:0 clickCount:1 pressure:1] atStart:NO];
+                    });
+                    [NSThread sleepForTimeInterval:i < 0 ? 0.5 : 0.05];
+                }
+                continue;
+            }
             if ([line hasPrefix:@"type "]) {
                 for (NSUInteger i = 5; i < line.length; i++) {
                     NSString *c = [line substringWithRange:NSMakeRange(i, 1)];
