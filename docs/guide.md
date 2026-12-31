@@ -54,6 +54,12 @@ Drag a picture's right edge to resize it, and double-click the edge to go back t
 
 Put the caret on a picture's line to see its Markdown. Backspace from there, or from the start of the line below, removes the picture. ⌘O opens it in its usual app.
 
+## Right-to-left text
+
+A line that starts with Hebrew, Arabic or another right-to-left script runs from the right, along with its checkbox, bullet, quote bar and picture. The first letter decides, so one note can mix both. Lines without letters follow the line above. Dates and code still read from left to right.
+
+In search, the matching letters of a right-to-left line aren't picked out in color.
+
 ## Tags
 
 Type `@` and a name, such as `@sam`. Click a tag to find every line that has it. Names start with a letter, and capitals don't matter. If a name looks like a day, such as `@may`, press Esc to keep it as typed.

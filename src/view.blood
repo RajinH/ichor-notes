@@ -15,6 +15,9 @@ priv const FRAME_TEXT_X: f32 = 20.0
 /// Windows below this width, after zoom, get shorter words.
 priv const NARROW: f32 = 280.0
 
+/// An invisible mark that keeps a row's ">" on the left when its words are Hebrew or Arabic.
+priv const ACROSS: str = "\u{200e}"
+
 priv fn hex(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
 
 priv fn mono(size: f32) -> ui.Font { ui.Font.sized(size, ui.FACE_MONO) }
@@ -290,7 +293,7 @@ priv fn draw_browser(s: State, mut v: ui.View<Msg>) {
             v.row(note.name, ui.Box { align: .Center, gap: 8.0, style: if on { picked } else { plain } }) { mut v =>
                 v.on_click(.Open(note.name.clone()))
                 v.describe_click_label("Open $label")
-                one_line(mut v, "title", "${if on { ">" } else { " " }} ${label.lower()}", 18.0, title)
+                one_line(mut v, "title", "$ACROSS${if on { ">" } else { " " }} ${label.lower()}", 18.0, title)
                 if next_due(note.text) is .Some(day) {
                     let soon = v.style(ui.Style { font: mono(12.0), color: .Some(hex(if on { BACK } else if day < s.today { RED } else if day == s.today { AMBER } else { MUTED })) })
                     v.text("due", due_label(day, s.today), soon)
@@ -334,6 +337,8 @@ priv fn draw_line(mut v: ui.View<Msg>, hit: Hit, room: u64, on: bool) {
     let clip = v.style(ui.Style { clip_children: true })
     v.row("line", ui.Box { h: .Fixed(18.0), align: .Center, style: clip }) { mut v =>
         v.text("mark", "${if on { ">" } else { " " }} ${hit.mark}${if start > 0 { "…" } else { "" }}", plain)
+        // Separate runs go from left to right, which would put these words in the wrong order.
+        if has_rtl(hit.text) { v.text("words", with_dates_across(text_of(text, start, end)), plain); return }
         let at = start
         while at < end {
             let to = at
@@ -370,7 +375,7 @@ priv fn draw_search(s: State, mut v: ui.View<Msg>) {
             v.row("tag-$i", ui.Box { align: .Center, gap: 8.0, style: if on { picked } else { plain } }) { mut v =>
                 v.on_click(.OpenRow(i))
                 v.describe_click_label("Search for @${tag.name}")
-                one_line(mut v, "name", "${if on { ">" } else { " " }} @${tag.name}", 18.0, name)
+                one_line(mut v, "name", "$ACROSS${if on { ">" } else { " " }} @${tag.name}", 18.0, name)
                 v.text("count", "${tag.count}", about)
             }
         }
@@ -424,7 +429,7 @@ priv fn draw_settings(s: State, mut v: ui.View<Msg>) {
             v.row(binding.action, ui.Box { align: .Center, gap: 8.0, style: if on { picked } else { plain } }) { mut v =>
                 v.on_click(.Record(row))
                 v.describe_click_label("Change the keys for ${binding.label}")
-                one_line(mut v, "label", "${if on { ">" } else { " " }} ${binding.label}", 18.0, label)
+                one_line(mut v, "label", "$ACROSS${if on { ">" } else { " " }} ${binding.label}", 18.0, label)
                 v.text("keys", if on && s.recording { "..." } else if narrow { keys_symbols(binding.keys) } else { binding.keys }, keys)
             }
         }
@@ -531,7 +536,7 @@ priv fn draw_goals(s: State, mut v: ui.View<Msg>) {
             v.row("goal-${g.name}", ui.Box { align: .Center, style: if on { picked } else { plain } }) { mut v =>
                 v.on_click(.PickGoal(i))
                 v.describe_click_label("${g.name}, $done of $total, ${if expired { "ran out" } else { "due" }} $due")
-                v.text("name", "${if on { ">" } else { " " }} ${padded(cut_cells(g.name, names), names)}$gap", name)
+                v.text("name", "$ACROSS${if on { ">" } else { " " }} ${padded(cut_cells(g.name, names), names)}$gap", name)
                 if bars { v.text("bar", "${bar_of(done, total)}  ", bar) }
                 v.text("count", "${padded("$done/$total", counts)}$gap", name)
                 v.text("due", if tight && due == "tomorrow" { "tmrw" } else { due }, when)

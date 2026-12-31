@@ -94,6 +94,23 @@ static NSString *swap(NSString *text, NSString *pattern, NSString *replacement) 
                                                       range:NSMakeRange(0, text.length) withTemplate:replacement];
 }
 
+// Hebrew, Arabic and other text that runs from right to left.
+static NSString *const kRightToLeft = @"[\\p{Bidi_Class=R}\\p{Bidi_Class=AL}]";
+static BOOL has_rtl(NSString *text) {
+    static NSCharacterSet *letters;
+    if (!letters) {
+        NSMutableCharacterSet *set = [NSMutableCharacterSet new];
+        [set addCharactersInRange:NSMakeRange(0x0590, 0x0900 - 0x0590)];
+        [set addCharactersInRange:NSMakeRange(0x200F, 1)]; // The mark that makes a line run this way.
+        [set addCharactersInRange:NSMakeRange(0xFB1D, 0xFE00 - 0xFB1D)];
+        [set addCharactersInRange:NSMakeRange(0xFE70, 0xFEFF - 0xFE70)];
+        [set addCharactersInRange:NSMakeRange(0x10800, 0x11000 - 0x10800)];
+        [set addCharactersInRange:NSMakeRange(0x1E800, 0x1F000 - 0x1E800)];
+        letters = set;
+    }
+    return [text rangeOfCharacterFromSet:letters].location != NSNotFound;
+}
+
 // Applies `change` to every line outside ``` fences, where list markers are just text.
 static NSString *map_lines(NSString *text, NSString *(^change)(NSString *line)) {
     NSMutableArray<NSString *> *lines = [[text componentsSeparatedByString:@"\n"] mutableCopy];
@@ -489,7 +506,14 @@ static NSString *cut(NSString *text, NSUInteger columns) {
             [month_names()[(NSUInteger)c.month - 1] substringToIndex:3], (long)c.day, (long)c.year];
 }
 - (NSDictionary *)styleIn:(uint32_t)color {
-    return @{ NSFontAttributeName: [NSFont monospacedSystemFontOfSize:kPickerFont * _scale weight:NSFontWeightRegular], NSForegroundColorAttributeName: rgb(color) };
+    static NSParagraphStyle *across;
+    if (!across) {
+        NSMutableParagraphStyle *style = [NSMutableParagraphStyle new];
+        style.baseWritingDirection = NSWritingDirectionLeftToRight; // Keeps the ">" in front of Hebrew or Arabic.
+        across = style;
+    }
+    return @{ NSFontAttributeName: [NSFont monospacedSystemFontOfSize:kPickerFont * _scale weight:NSFontWeightRegular], NSForegroundColorAttributeName: rgb(color),
+              NSParagraphStyleAttributeName: across };
 }
 - (CGFloat)cell { return [@"0" sizeWithAttributes:[self styleIn:kLook.ink]].width; }
 
@@ -566,6 +590,8 @@ static NSString *picture_path(NSString *name) { return [[g_folder stringByAppend
 @property (nonatomic) CGFloat width;
 // The room its indent takes up.
 @property (nonatomic) CGFloat indent;
+// It belongs to text that runs from right to left, so it's on the right.
+@property (nonatomic) BOOL mirrored;
 @end
 @implementation NotePicture
 @end
@@ -727,7 +753,7 @@ static BOOL has_picture(NSPasteboard *board) {
     if (picture != self.held) return;
     // A grip on the edge that resizes it.
     CGFloat tall = MIN(zoomed(36), NSHeight(box) / 2);
-    NSRect grip = NSMakeRect(NSMaxX(box) - zoomed(4), round(NSMidY(box) - tall / 2), zoomed(4), tall);
+    NSRect grip = NSMakeRect(picture.mirrored ? NSMinX(box) : NSMaxX(box) - zoomed(4), round(NSMidY(box) - tall / 2), zoomed(4), tall);
     [rgb(kLook.back) setFill];
     NSRectFill(NSInsetRect(grip, -1, -1));
     [rgb(kLook.accent) setFill];
@@ -737,8 +763,32 @@ static BOOL has_picture(NSPasteboard *board) {
 // Where the picture on a line is, in the text's own coordinates.
 - (NSRect)boxOf:(NotePicture *)picture at:(NSUInteger)character {
     NSRect line = [self lineFragmentRectForGlyphAtIndex:[self glyphIndexForCharacterAtIndex:character] effectiveRange:NULL];
-    NSPoint corner = NSMakePoint(round(self.textContainers.firstObject.lineFragmentPadding + picture.indent), round(NSMinY(line)));
-    return (NSRect){ corner, [self sizeOf:picture] };
+    NSTextContainer *container = self.textContainers.firstObject;
+    NSSize size = [self sizeOf:picture];
+    CGFloat edge = container.lineFragmentPadding + picture.indent;
+    return (NSRect){ NSMakePoint(round(picture.mirrored ? container.size.width - edge - size.width : edge), round(NSMinY(line))), size };
+}
+
+// Where the checkbox at `character` is drawn.
+- (NSRect)checkboxAt:(NSUInteger)character {
+    NSTextContainer *container = self.textContainers.firstObject;
+    NSUInteger glyph = [self glyphIndexForCharacterAtIndex:character];
+    NSRect area = [self boundingRectForGlyphRange:NSMakeRange(glyph, 1) inTextContainer:container];
+    NSParagraphStyle *style = [self.textStorage attribute:NSParagraphStyleAttributeName atIndex:character effectiveRange:NULL];
+    if (style.baseWritingDirection == NSWritingDirectionNatural) return area;
+    // Next to right-to-left text, the area can be off by the box's kerning.
+    NSRect line = [self lineFragmentRectForGlyphAtIndex:glyph effectiveRange:NULL];
+    CGFloat cell = [@" " sizeWithAttributes:@{ NSFontAttributeName: note_font(13, NSFontWeightRegular) }].width;
+    CGFloat in = container.lineFragmentPadding + (character - [self.textStorage.string lineRangeForRange:NSMakeRange(character, 0)].location) * cell;
+    area.size.width = 3 * cell;
+    area.origin.x = [self mirrors:character] ? NSMaxX(line) - in - NSWidth(area) : NSMinX(line) + in;
+    return area;
+}
+
+// Whether the line that `character` is on runs from right to left.
+- (BOOL)mirrors:(NSUInteger)character {
+    NSParagraphStyle *style = [self.textStorage attribute:NSParagraphStyleAttributeName atIndex:character effectiveRange:NULL];
+    return style.baseWritingDirection == NSWritingDirectionRightToLeft;
 }
 
 - (void)drawGlyphsForGlyphRange:(NSRange)glyphs atPoint:(NSPoint)origin {
@@ -756,24 +806,25 @@ static BOOL has_picture(NSPasteboard *board) {
         (void)stop;
         if (!checked) return;
         NSRange box = [self glyphRangeForCharacterRange:range actualCharacterRange:NULL];
-        NSTextContainer *container = self.textContainers.firstObject;
-        NSRect area = NSOffsetRect([self boundingRectForGlyphRange:box inTextContainer:container], origin.x, origin.y);
         NSRect line = [self lineFragmentRectForGlyphAtIndex:box.location effectiveRange:NULL];
         NSFont *font = note_font(13, NSFontWeightRegular);
         // On the same baseline as the words.
         CGFloat baseline = origin.y + NSMinY(line) + [self locationForGlyphAtIndex:box.location].y;
-        [checked.boolValue ? @"[x]" : @"[ ]" drawAtPoint:NSMakePoint(NSMinX(area), baseline - font.ascender)
-            withAttributes:@{ NSFontAttributeName: font, NSForegroundColorAttributeName: rgb(checked.boolValue ? kLook.accent : kLook.faint) }];
+        NSDictionary *style = @{ NSFontAttributeName: font, NSForegroundColorAttributeName: rgb(checked.boolValue ? kLook.accent : kLook.faint) };
+        NSString *words = checked.boolValue ? @"[x]" : @"[ ]";
+        [words drawAtPoint:NSMakePoint(origin.x + NSMinX([self checkboxAt:range.location]), baseline - font.ascender) withAttributes:style];
     }];
     // Line fragments touch, so a quote's bar runs on from line to line.
     [self.textStorage enumerateAttribute:kQuote inRange:chars options:0
                               usingBlock:^(NSNumber *inset, NSRange range, BOOL *stop) {
         (void)stop;
         if (!inset) return;
+        BOOL mirrored = [self mirrors:range.location];
         NSRange quote = NSIntersectionRange([self glyphRangeForCharacterRange:range actualCharacterRange:NULL], glyphs);
         [self enumerateLineFragmentsForGlyphRange:quote usingBlock:^(NSRect line, NSRect used, NSTextContainer *container, NSRange all, BOOL *done) {
             (void)used; (void)all; (void)done;
-            CGFloat x = origin.x + NSMinX(line) + container.lineFragmentPadding + inset.doubleValue;
+            CGFloat in = container.lineFragmentPadding + inset.doubleValue;
+            CGFloat x = origin.x + (mirrored ? NSMaxX(line) - in - round(zoomed(2)) : NSMinX(line) + in);
             [rgb(kLook.accent) setFill];
             CGFloat top = floor(origin.y + NSMinY(line)), bottom = ceil(origin.y + NSMaxY(line));
             // Redrawing one line can clip mid-pixel, which would leave a faint gap.
@@ -805,6 +856,8 @@ static BOOL has_picture(NSPasteboard *board) {
 @property (nonatomic) NSUInteger dueStart;
 @property (nonatomic) NSString *dueTyped;
 @property (nonatomic) BOOL dueMoved;
+// There may be text that runs from right to left. Other notes skip the work it takes.
+@property (nonatomic) BOOL mixed;
 // There may be pictures, which have to fit the window.
 @property (nonatomic) BOOL pictured;
 @property (nonatomic) DuePicker *picker;
@@ -834,6 +887,7 @@ static BOOL has_picture(NSPasteboard *board) {
     (void)storage;
     if (!(actions & NSTextStorageEditedCharacters)) return;
     self.changed = grown(self.changed, range, delta);
+    if (!self.mixed && has_rtl([storage.string substringWithRange:range])) self.mixed = YES;
     // Text that moved keeps its styles, but the lines the caret was on have moved with it.
     self.revealed = moved(self.revealed, range, delta);
     self.blocksChanged = YES;
@@ -853,6 +907,12 @@ static BOOL has_picture(NSPasteboard *board) {
     range.location = MIN(range.location, length);
     range.length = MIN(range.length, length - range.location);
     range = [self.string lineRangeForRange:range];
+    // Lines without letters go the way of the ones above them.
+    for (int i = 0; self.mixed && i < 100 && NSMaxRange(range) < length; i++) {
+        NSRange next = [self.string lineRangeForRange:NSMakeRange(NSMaxRange(range), 0)];
+        if ([self directionOf:next] != NSWritingDirectionNatural) break;
+        range = NSUnionRange(range, next);
+    }
     for (NSValue *block in self.codeBlocks) {
         NSRange lines = [self.string lineRangeForRange:block.rangeValue];
         if (NSMaxRange(block.rangeValue) >= range.location && (lines.location < NSMaxRange(range) || lines.location == range.location)) range = NSUnionRange(range, lines);
@@ -1059,8 +1119,78 @@ static BOOL has_picture(NSPasteboard *board) {
         [self fitPicture:picture on:[text lineRangeForRange:m.range] shown:shown];
         self.pictured = YES;
     });
+    if (self.mixed) [self directLines:all];
     [storage endEditing];
     self.typingAttributes = base;
+    if (self.mixed) [self directTyping];
+}
+
+// Which way a line's first letter runs, or natural if it has none. A picture's address doesn't count.
+- (NSWritingDirection)directionOf:(NSRange)line {
+    if ([regex(kPicture) firstMatchInString:self.string options:0 range:line]) return NSWritingDirectionNatural;
+    NSRange letter = [regex([NSString stringWithFormat:@"%@|\\p{Bidi_Class=L}", kRightToLeft]) rangeOfFirstMatchInString:self.string options:0 range:line];
+    if (letter.location == NSNotFound) return NSWritingDirectionNatural;
+    return has_rtl([self.string substringWithRange:letter]) ? NSWritingDirectionRightToLeft : NSWritingDirectionLeftToRight;
+}
+
+// The direction of the text above `at`, for lines without letters. Code doesn't count.
+- (NSWritingDirection)directionAbove:(NSUInteger)at {
+    NSWritingDirection way = NSWritingDirectionNatural;
+    for (int i = 0; i < 100 && at > 0 && way == NSWritingDirectionNatural; i++) {
+        NSRange line = [self.string lineRangeForRange:NSMakeRange(at - 1, 0)];
+        if (![self.textStorage attribute:kCodeBlock atIndex:line.location effectiveRange:NULL]) way = [self directionOf:line];
+        at = line.location;
+    }
+    return way;
+}
+
+// Sets each line's direction, and keeps dates and code readable inside text that runs the other way.
+- (void)directLines:(NSRange)all {
+    NSTextStorage *storage = self.textStorage;
+    NSString *text = storage.string;
+    NSWritingDirection above = [self directionAbove:all.location];
+    for (NSUInteger at = all.location; at < NSMaxRange(all);) {
+        NSRange line = [text lineRangeForRange:NSMakeRange(at, 0)];
+        at = NSMaxRange(line);
+        BOOL code = [storage attribute:kCodeBlock atIndex:line.location effectiveRange:NULL] != nil;
+        NSWritingDirection way = code ? NSWritingDirectionLeftToRight : [self directionOf:line];
+        if (way == NSWritingDirectionNatural) way = above;
+        else if (!code) above = way;
+        BOOL mirrored = way == NSWritingDirectionRightToLeft;
+        NSMutableParagraphStyle *style = [[storage attribute:NSParagraphStyleAttributeName atIndex:line.location effectiveRange:NULL] mutableCopy];
+        style.baseWritingDirection = mirrored ? NSWritingDirectionRightToLeft : NSWritingDirectionLeftToRight;
+        style.alignment = mirrored ? NSTextAlignmentRight : NSTextAlignmentLeft;
+        [storage addAttribute:NSParagraphStyleAttributeName value:style range:line];
+        NotePicture *picture = [storage attribute:kPictured atIndex:line.location effectiveRange:NULL];
+        picture.mirrored = mirrored;
+        void (^embed)(NSString *, NSArray *) = ^(NSString *pattern, NSArray *directions) {
+            for (NSTextCheckingResult *m in [regex(pattern) matchesInString:text options:0 range:line])
+                [storage addAttribute:NSWritingDirectionAttributeName value:directions range:m.range];
+        };
+        NSNumber *across = @(NSWritingDirectionLeftToRight | NSWritingDirectionEmbedding);
+        if (!code) {
+            embed(kDue, @[across]);
+            embed(@"`[^`\\n]+`", @[across]);
+        } else if (has_rtl([text substringWithRange:line])) { // Only the words run the other way, not the marks between them.
+            NSNumber *forced = @(NSWritingDirectionLeftToRight | NSWritingDirectionOverride);
+            embed(@"[^\\n]+", @[forced]);
+            embed([NSString stringWithFormat:@"%@+(?: +%@+)*", kRightToLeft, kRightToLeft], @[forced, @(NSWritingDirectionRightToLeft | NSWritingDirectionEmbedding)]);
+        }
+    }
+}
+
+// The way new text at the caret would run.
+- (void)directTyping {
+    NSRange line = [self.string lineRangeForRange:NSMakeRange(self.selectedRange.location, 0)];
+    NSWritingDirection way = [self directionOf:line];
+    if (way == NSWritingDirectionNatural) way = [self directionAbove:line.location];
+    if (way != NSWritingDirectionRightToLeft) return;
+    NSMutableDictionary *typing = [self.typingAttributes mutableCopy];
+    NSMutableParagraphStyle *style = [typing[NSParagraphStyleAttributeName] mutableCopy];
+    style.baseWritingDirection = NSWritingDirectionRightToLeft;
+    style.alignment = NSTextAlignmentRight;
+    typing[NSParagraphStyleAttributeName] = style;
+    self.typingAttributes = typing;
 }
 
 // Makes the line as tall as its picture. The Markdown goes below it while the caret's there.
@@ -1070,6 +1200,10 @@ static BOOL has_picture(NSPasteboard *board) {
     if (shown) height += [self.layoutManager defaultLineHeightForFont:note_font(13, NSFontWeightRegular)];
     tall.minimumLineHeight = tall.maximumLineHeight = height;
     tall.lineBreakMode = NSLineBreakByClipping;
+    if (picture.mirrored) {
+        tall.baseWritingDirection = NSWritingDirectionRightToLeft;
+        tall.alignment = NSTextAlignmentRight;
+    }
     [self.textStorage addAttribute:NSParagraphStyleAttributeName value:tall range:line];
 }
 
@@ -1301,11 +1435,28 @@ static BOOL has_picture(NSPasteboard *board) {
         ? [self.textStorage attribute:NSFontAttributeName atIndex:at effectiveRange:NULL] : nil;
     return font.pointSize > 1 ? font : note_font(13, NSFontWeightRegular);
 }
+- (BOOL)mirroredAtCaret {
+    NSUInteger at = self.selectedRange.location;
+    if (at >= self.string.length || [self.string characterAtIndex:at] == '\n') {
+        NSParagraphStyle *style = at > 0 && at == self.string.length && [self.string characterAtIndex:at - 1] == '\n' ? self.typingAttributes[NSParagraphStyleAttributeName]
+            : self.string.length ? [self.textStorage attribute:NSParagraphStyleAttributeName atIndex:MIN(at, self.string.length - 1) effectiveRange:NULL] : nil;
+        return style.baseWritingDirection == NSWritingDirectionRightToLeft;
+    }
+    unsigned char level = 0;
+    NSUInteger glyph = [self.layoutManager glyphIndexForCharacterAtIndex:at];
+    (void)[self.layoutManager getGlyphsInRange:NSMakeRange(glyph, 1) glyphs:NULL properties:NULL characterIndexes:NULL bidiLevels:&level];
+    return level % 2 == 1;
+}
 - (void)drawInsertionPointInRect:(NSRect)rect color:(NSColor *)color turnedOn:(BOOL)on {
     rect.size.width = [@"0" sizeWithAttributes:@{ NSFontAttributeName: [self caretFont] }].width;
     if (self.pictured && [self pictureAt:self.selectedRange.location]) { // Beside the Markdown, not the picture.
         CGFloat height = MIN(NSHeight(rect), [self.layoutManager defaultLineHeightForFont:[self caretFont]]);
         rect = NSMakeRect(NSMinX(rect), NSMaxY(rect) - height, NSWidth(rect), height);
+    }
+    if (self.mixed) {
+        // Between two directions there are two places for the caret, and AppKit gives each half the height.
+        if (NSHeight(rect) < 0.7 * [self.layoutManager defaultLineHeightForFont:[self caretFont]]) rect.size.width = MAX(2, zoomed(2));
+        else if ([self mirroredAtCaret]) rect.origin.x -= NSWidth(rect); // Over the next letter, which is to the left.
     }
     if (on) {
         [[color colorWithAlphaComponent:0.6] setFill];
@@ -1313,7 +1464,10 @@ static BOOL has_picture(NSPasteboard *board) {
     } else [self setNeedsDisplayInRect:rect avoidAdditionalLayout:YES];
 }
 - (void)setNeedsDisplayInRect:(NSRect)rect avoidAdditionalLayout:(BOOL)avoid {
-    if (NSWidth(rect) < 4) rect.size.width += zoomed(22);
+    if (NSWidth(rect) < 4) {
+        rect.size.width += zoomed(22);
+        if (self.mixed) { rect.origin.x -= zoomed(22); rect.size.width += zoomed(22); }
+    }
     [super setNeedsDisplayInRect:rect avoidAdditionalLayout:avoid];
 }
 
@@ -1955,11 +2109,13 @@ static BOOL has_picture(NSPasteboard *board) {
     point.x -= self.textContainerOrigin.x;
     point.y -= self.textContainerOrigin.y;
     if (self.string.length == 0) return NSNotFound;
-    NSUInteger glyph = [self.layoutManager glyphIndexForPoint:point inTextContainer:self.textContainer];
-    NSRect box = [self.layoutManager boundingRectForGlyphRange:NSMakeRange(glyph, 1) inTextContainer:self.textContainer];
-    NSUInteger at = [self.layoutManager characterIndexForGlyphAtIndex:glyph];
-    if (!NSPointInRect(point, box) || at >= self.string.length) return NSNotFound;
-    return [self.textStorage attribute:kCheckbox atIndex:at effectiveRange:NULL] ? at : NSNotFound;
+    NSUInteger at = [self.layoutManager characterIndexForGlyphAtIndex:[self.layoutManager glyphIndexForPoint:point inTextContainer:self.textContainer]];
+    if (at >= self.string.length) return NSNotFound;
+    NSTextCheckingResult *m = [regex(kListLine) firstMatchInString:self.string options:0 range:[self.string lineRangeForRange:NSMakeRange(at, 0)]];
+    if (!m) return NSNotFound;
+    at = [m rangeAtIndex:2].location;
+    if (![self.textStorage attribute:kCheckbox atIndex:at effectiveRange:NULL]) return NSNotFound;
+    return NSPointInRect(point, [(NotesLayoutManager *)self.layoutManager checkboxAt:at]) ? at : NSNotFound;
 }
 
 // The tag under the pointer.
@@ -1989,7 +2145,7 @@ static BOOL has_picture(NSPasteboard *board) {
     NotePicture *picture = at < self.string.length ? [self.textStorage attribute:kPictured atIndex:at effectiveRange:NULL] : nil;
     if (!picture) return NSNotFound;
     NSRect box = [layout boxOf:picture at:at];
-    *edge = fabs(point.x - NSMaxX(box)) <= 8 && point.y >= NSMinY(box) && point.y <= NSMaxY(box);
+    *edge = fabs(point.x - (picture.mirrored ? NSMinX(box) : NSMaxX(box))) <= 8 && point.y >= NSMinY(box) && point.y <= NSMaxY(box);
     return *edge || NSPointInRect(point, box) ? at : NSNotFound;
 }
 
@@ -2026,7 +2182,7 @@ static BOOL has_picture(NSPasteboard *board) {
     BOOL moved = NO;
     [self holdPicture:picture];
     while ((event = [self.window nextEventMatchingMask:NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp]).type == NSEventTypeLeftMouseDragged) {
-        CGFloat to = event.locationInWindow.x - start;
+        CGFloat to = picture.mirrored ? start - event.locationInWindow.x : event.locationInWindow.x - start;
         if (!moved && fabs(to) < 3) continue;
         moved = YES;
         picture.width = MAX(kPictureLeast, MIN(9999, round((wide + to) * 100 / g_zoom)));
@@ -2711,6 +2867,7 @@ void ichor_notes_set_text(const uint8_t *bytes, size_t length) {
         [NSObject cancelPreviousPerformRequestsWithTarget:editor];
         [editor closePicker];
         [editor.undoManager removeAllActions];
+        editor.mixed = editor.pictured = NO;
         editor.string = from_markdown(string_from(bytes, length));
         [editor restyleChanges];
         editor.selectedRange = NSMakeRange(editor.string.length, 0);

@@ -27,7 +27,7 @@ static void key(NSArray<NSString *> *words) {
     if (!codes) codes = @{ @"return": @[@"\r", @36], @"esc": @[@"\x1b", @53], @"tab": @[@"\t", @48], @"delete": @[@"\x7f", @51], @"space": @[@" ", @49],
         @"left": @[@"\uF702", @123], @"right": @[@"\uF703", @124], @"down": @[@"\uF701", @125], @"up": @[@"\uF700", @126],
         @"a": @[@"a", @0], @"d": @[@"d", @2], @"f": @[@"f", @3], @"g": @[@"g", @5], @"q": @[@"q", @12], @"t": @[@"t", @17], @"p": @[@"p", @35],
-        @"k": @[@"k", @40], @"v": @[@"v", @9], @"n": @[@"n", @45], @",": @[@",", @43] };
+        @"k": @[@"k", @40], @"v": @[@"v", @9], @"n": @[@"n", @45], @"[": @[@"[", @33], @",": @[@",", @43] };
     NSEventModifierFlags mods = ([words containsObject:@"cmd"] ? NSEventModifierFlagCommand : 0) | ([words containsObject:@"shift"] ? NSEventModifierFlagShift : 0)
         | ([words containsObject:@"opt"] ? NSEventModifierFlagOption : 0);
     NSArray *known = codes[words[1]];

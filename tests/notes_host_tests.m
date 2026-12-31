@@ -208,6 +208,69 @@ static void test_moving(void) {
 }
 
 
+static NSParagraphStyle *line_style(NotesTextView *editor, NSString *word) {
+    return [editor.textStorage attribute:NSParagraphStyleAttributeName atIndex:[editor.string rangeOfString:word].location effectiveRange:NULL];
+}
+static BOOL runs_left(NotesTextView *editor, NSString *word) {
+    NSParagraphStyle *style = line_style(editor, word);
+    return style.baseWritingDirection == NSWritingDirectionRightToLeft && style.alignment == NSTextAlignmentRight;
+}
+// The words of a line in the order they're drawn, from left to right.
+static BOOL drawn_in_order(NotesTextView *editor, NSArray<NSString *> *words) {
+    CGFloat last = -1;
+    for (NSString *word in words) {
+        NSRange glyphs = [editor.layoutManager glyphRangeForCharacterRange:[editor.string rangeOfString:word] actualCharacterRange:NULL];
+        CGFloat x = NSMinX([editor.layoutManager boundingRectForGlyphRange:glyphs inTextContainer:editor.textContainer]);
+        if (x <= last) return NO;
+        last = x;
+    }
+    return YES;
+}
+
+static void test_directions(void) {
+    NotesTextView *editor = load(@"- [ ] milk @2027-01-02\n\ntext");
+    check("other notes are left alone", !editor.mixed && line_style(editor, @"milk").baseWritingDirection != NSWritingDirectionRightToLeft);
+
+    editor = load(@"# שלום\n- [ ] חלב\n- [ ] \n![](images/0123456789abcdef.png)\nEnglish שלום\n- [ ] two");
+    check("Hebrew lines start on the right", runs_left(editor, @"שלום") && runs_left(editor, @"חלב"));
+    check("lines without letters follow the one above", runs_left(editor, @"![]"));
+    check("the first letter decides", !runs_left(editor, @"English") && !runs_left(editor, @"two"));
+    editor = load(@"- [ ] 12: مهمة");
+    check("Arabic after a number starts on the right", runs_left(editor, @"12"));
+
+    editor = load(@"ab\n\n---");
+    [editor insertText:@"ש" replacementRange:NSMakeRange(0, 0)];
+    check("typing Hebrew first turns the line and what follows it", runs_left(editor, @"ab") && runs_left(editor, @"---"));
+    [editor insertText:@"" replacementRange:NSMakeRange(0, 1)];
+    check("and deleting it turns them back", !runs_left(editor, @"ab") && !runs_left(editor, @"---"));
+    editor = load(@"שלום");
+    editor.selectedRange = NSMakeRange(4, 0);
+    type(editor, @"\n");
+    check("a new line starts on the same side", ((NSParagraphStyle *)editor.typingAttributes[NSParagraphStyleAttributeName]).baseWritingDirection == NSWritingDirectionRightToLeft);
+
+    check("a date after Arabic isn't turned around", drawn_in_order(load(@"خبز @2027-03-14"), @[@"@", @"2027", @"03", @"14", @"خبز"]));
+    check("nor is code", drawn_in_order(load(@"שלום `code()`"), @[@"code", @"(", @")", @"שלום"]));
+    editor = load(@"שלום\n```js\nf(\"חלב\"); // הערה\n```\n\nx");
+    check("a code block runs from the left", !runs_left(editor, @"f(") && drawn_in_order(editor, @[@"f(", @"חלב", @";", @"//", @"הערה"]));
+    check("and doesn't change what's below it", ((NSParagraphStyle *)[editor.textStorage attribute:NSParagraphStyleAttributeName atIndex:editor.string.length - 2 effectiveRange:NULL]).baseWritingDirection == NSWritingDirectionRightToLeft);
+
+    // Clicks land on a checkbox wherever it's drawn: all of it, and nothing past it.
+    for (NSString *text in @[@"- [ ] milk", @"    - [ ] milk", @"- [ ] חלב", @"- [ ] שלום\n    - [ ] חלב", @"- [ ] שלום\n    - [ ] abc שלום"]) {
+        editor = load(text);
+        NSUInteger at = [editor.string rangeOfString:@"☐" options:NSBackwardsSearch].location;
+        NSRect box = [(NotesLayoutManager *)editor.layoutManager checkboxAt:at];
+        BOOL right = NSWidth(box) > 15;
+        for (CGFloat x = 0; x < NSWidth(editor.bounds); x++) {
+            NSPoint point = [editor convertPoint:NSMakePoint(x + editor.textContainerOrigin.x, NSMidY(box) + editor.textContainerOrigin.y) toView:nil];
+            NSEvent *click = [NSEvent mouseEventWithType:NSEventTypeLeftMouseDown location:point modifierFlags:0 timestamp:0 windowNumber:0 context:nil eventNumber:0 clickCount:1 pressure:1];
+            if (([editor checkboxAt:click] == at) != (x >= NSMinX(box) && x < NSMaxX(box))) right = NO;
+        }
+        check([@"clicking the checkbox of " stringByAppendingString:[editor.string substringFromIndex:at]].UTF8String, right);
+    }
+    load(@"plain");
+    check("the next note starts over", !editor.mixed);
+}
+
 // Without a window, AppKit doesn't type what the editor leaves to it, so this does.
 static void press(NotesTextView *editor, unsigned short code, NSEventModifierFlags mods) {
     BOOL types = (code == 49 || code == 36) && (editor.list || editor.picker);
@@ -615,6 +678,7 @@ int main(void) {
         test_goal_dates();
         test_moving();
         test_pictures();
+        test_directions();
         NotesTextView *editor = load(@"- [ ] ab");
         editor.selectedRange = NSMakeRange(3, 0);
         type(editor, @"\n");

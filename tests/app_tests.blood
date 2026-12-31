@@ -852,3 +852,10 @@ test "pictures" {
         assert unused_pictures(db, "/ichor").len() == 2
     }
 }
+
+test "Hebrew and Arabic in lists" {
+    assert has_rtl("- [ ] חלב") && has_rtl("خبز") && !has_rtl("- [ ] milk é 日本 …")
+    assert with_dates_across("خبز @2027-01-02 @דנה") == "خبز \u{200e}@2027-01-02 @דנה"
+    assert with_dates_across("@2027-01-02") == "\u{200e}@2027-01-02"
+    assert with_dates_across("a") == "a" && with_dates_across("") == ""
+}

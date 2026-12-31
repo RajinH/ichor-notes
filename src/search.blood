@@ -57,6 +57,28 @@ priv fn folded(text: str) -> Vec<std.text.Char> {
     out
 }
 
+/// Whether there's Hebrew, Arabic or anything else that runs from right to left.
+priv fn has_rtl(text: str) -> bool {
+    for c in chars_of(text) {
+        if (c >= 0x590 && c < 0x900) || c == 0x200f || (c >= 0xfb1d && c < 0xfe00) || (c >= 0xfe70 && c < 0xfeff)
+            || (c >= 0x10800 && c < 0x11000) || (c >= 0x1e800 && c < 0x1f000) { return true }
+    }
+    false
+}
+
+/// Keeps "@2027-01-02" in that order next to Hebrew or Arabic, with an invisible mark before it.
+priv fn with_dates_across(text: str) -> str {
+    let out = ""
+    let from: u64 = 0
+    for i in 1..text.len() {
+        if text.byte(i - 1) == '@' && text.byte(i) >= '0' && text.byte(i) <= '9' {
+            out = "$out${text[from..i - 1]}\u{200e}"
+            from = i - 1
+        }
+    }
+    "$out${text[from..text.len()]}"
+}
+
 priv fn in_word(c: std.text.Char) -> bool {
     if c < 128 { (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') } else { std.text.is_alphanumeric(c) }
 }
