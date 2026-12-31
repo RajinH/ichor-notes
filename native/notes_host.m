@@ -1219,7 +1219,7 @@ static BOOL has_picture(NSPasteboard *board) {
 }
 - (BOOL)inCode { return [self codeAt:self.selectedRange.location].location != NSNotFound; }
 
-// Whether spelling is beside the point: code blocks with their ``` lines, and `code`.
+// Whether shortcuts such as "omw" are beside the point: code blocks with their ``` lines, `code` and pictures.
 - (BOOL)isCode:(NSRange)range {
     for (NSValue *block in self.codeBlocks)
         if (range.location >= block.rangeValue.location && NSMaxRange(range) <= NSMaxRange(block.rangeValue)) return YES;
@@ -1274,12 +1274,6 @@ static BOOL has_picture(NSPasteboard *board) {
         [self replace:NSMakeRange(line.location, next.location - line.location) with:@""];
         self.selectedRange = NSMakeRange(line.location + 3, 0);
     }
-}
-
-// The red dots under misspelled words.
-- (void)setSpellingState:(NSInteger)value range:(NSRange)range {
-    if (value && NSMaxRange(range) <= self.string.length && [self isCode:range]) value = 0;
-    [super setSpellingState:value range:range];
 }
 
 - (BOOL)reveals:(NSUInteger)line {
@@ -1961,22 +1955,14 @@ static BOOL has_picture(NSPasteboard *board) {
     return YES;
 }
 
-// Names in tags aren't misspellings, and correcting one would make a different tag. AppKit asks
-// this before each correction, right after the word or the space that ends it.
-- (BOOL)isAutomaticSpellingCorrectionEnabled {
-    if (![super isAutomaticSpellingCorrectionEnabled]) return NO;
-    NSUInteger caret = self.selectedRange.location;
-    if (caret > self.string.length) return YES;
-    if ([self isCode:NSMakeRange(caret, 0)] || (caret > 0 && [self isCode:NSMakeRange(caret - 1, 0)])) return NO;
-    for (NSTextCheckingResult *m in [regex(kTag) matchesInString:self.string options:0 range:[self.string lineRangeForRange:NSMakeRange(caret, 0)]])
-        if (caret > m.range.location && caret <= NSMaxRange(m.range) + 1) return NO;
-    return YES;
-}
+// Words stay as they're typed. This turns off capitals at the start of a sentence too.
+- (BOOL)isAutomaticSpellingCorrectionEnabled { return NO; }
 
 // Shortcuts such as "omw" stay as typed in code.
 - (BOOL)isAutomaticTextReplacementEnabled { return [super isAutomaticTextReplacementEnabled] && ![self isCode:NSMakeRange(MIN(self.selectedRange.location, self.string.length), 0)]; }
 
-// A correction that comes late, when the caret has moved on. Only typing replaces the selection.
+// A shortcut that expands late, when the caret has moved on, would make a different tag. Only typing
+// replaces the selection.
 - (BOOL)shouldChangeTextInRange:(NSRange)range replacementString:(NSString *)text {
     if (!self.replacing && range.length > 0 && text.length > 0 && !self.hasMarkedText && !self.undoManager.isUndoing
         && !self.undoManager.isRedoing && !NSEqualRanges(range, self.selectedRange) && NSMaxRange(range) <= self.string.length)
@@ -2617,7 +2603,8 @@ static NSString *key_of(NSEvent *event) {
     editor.richText = NO;
     editor.allowsUndo = YES;
     editor.usesFindBar = YES;
-    editor.continuousSpellCheckingEnabled = YES;
+    editor.continuousSpellCheckingEnabled = NO;
+    editor.grammarCheckingEnabled = NO;
     editor.automaticDashSubstitutionEnabled = NO;
     editor.automaticQuoteSubstitutionEnabled = NO;
     editor.accessibilityLabel = @"Note";

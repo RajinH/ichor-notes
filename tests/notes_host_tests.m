@@ -346,7 +346,8 @@ static void test_code(void) {
     editor.selectedRange = NSMakeRange(at(@"const"), 0);
     check("and show inside it", [ink(at(@"```js")) isEqual:rgb(kLook.faint)]);
     check("without moving anything", fabs(height() - closed) < 0.5);
-    check("spelling is off in code", [editor isCode:NSMakeRange(at(@"const"), 5)] && ![editor isCode:NSMakeRange(0, 2)]);
+    check("shortcuts stay as typed in code", [editor isCode:NSMakeRange(at(@"const"), 5)] && ![editor isCode:NSMakeRange(0, 2)]);
+    check("nothing checks or corrects spelling", !editor.continuousSpellCheckingEnabled && !editor.automaticSpellingCorrectionEnabled);
     editor.selectedRange = NSMakeRange(at(@"const"), 0);
     [editor toggleTask:nil]; [editor toggleBold:nil]; [editor addDue:nil];
     expect("list, bold and date keys leave code alone", note);

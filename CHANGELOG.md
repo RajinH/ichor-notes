@@ -6,6 +6,7 @@ Each release's section here becomes its notes on GitHub.
 
 - Paste pictures into notes with ⌘V: screenshots, pictures from the web, and picture files copied in Finder
 - Drag a picture's right edge to resize it
+- Spell check, autocorrect and automatic capitals are off
 
 ## 0.3.0
 
