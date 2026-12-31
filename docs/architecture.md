@@ -34,7 +34,7 @@ Every action is a message. `handle` in `app.blood` reads the editor's text, `upd
 
 ## Data
 
-A note's Markdown is the original. The `tasks` table is rebuilt from it on every save, and tags are read from the text when needed. Goals and their logs are the only things not written in a note. The [guide](guide.md#where-notes-are-stored) lists the tables.
+A note's Markdown is the original. The `tasks` table is rebuilt from it on every save, and tags are read from the text when needed. Goals and their logs are the only things not written in a note. A pasted picture is a file in `images`, named after a hash of its contents, and the note refers to it as `![](images/….png)`. The [guide](guide.md#where-notes-are-stored) lists the tables.
 
 `PRAGMA user_version` holds the schema version. Ichor upgrades older databases when it opens them, and refuses newer ones so they aren't damaged.
 

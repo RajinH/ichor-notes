@@ -308,6 +308,7 @@ priv fn import_files(db: u64, directory: str, today: str) -> str
         if !text.is_empty() { write_note(db, today, text, now_ms())? }
         return ""
     }
+    copy_pictures(folder, directory)?
     for entry in std.sys.Fs.list(folder)? {
         if entry.name.starts_with(".") || !entry.name.ends_with(".md") { continue }
         let path = std.path.join(folder, entry.name)
@@ -318,13 +319,58 @@ priv fn import_files(db: u64, directory: str, today: str) -> str
     ""
 }
 
+/// Copies the "images" folder in `from`, if there is one, to `to`.
+priv fn copy_pictures(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let folder = std.path.join(from, "images")
+    if !std.sys.Fs.exists(folder)? { return }
+    let copies = std.path.join(to, "images")
+    std.sys.Fs.make_dir_all(copies)?
+    for entry in std.sys.Fs.list(folder)? {
+        if entry.name.starts_with(".") { continue }
+        std.sys.Fs.write(std.path.join(copies, entry.name), std.sys.Fs.read(std.path.join(folder, entry.name))?)?
+    }
+}
+
+/// Pictures that no note uses, nor any earlier version of one. If anything can't be read, none.
+priv fn unused_pictures(db: u64, directory: str) -> Vec<str> needs { Sqlite, std.sys.Fs } {
+    let folder = std.path.join(directory, "images")
+    let found: Result<Vec<str>, StoreError> = try {
+        let unused: Vec<str> = []
+        for name in picture_names(folder) {
+            let uses = query_int(db, "SELECT EXISTS (SELECT 1 FROM notes WHERE instr(body, ?1)) OR EXISTS (SELECT 1 FROM revisions WHERE instr(body, ?1))",
+                [.Text("images/$name")])? ?? 1
+            if uses == 0 { unused.push(std.path.join(folder, name)) }
+        }
+        move unused
+    }
+    if move found is .Ok(unused) { move unused } else { [] }
+}
+
+/// Only files named the way `save_picture` in notes_host.m names them.
+priv fn picture_names(folder: str) -> Vec<str> needs { std.sys.Fs } {
+    let names: Vec<str> = []
+    let listed: Result<(), std.sys.IoError> = try {
+        if std.sys.Fs.exists(folder)? {
+            for entry in std.sys.Fs.list(folder)? {
+                let name = entry.name.clone()
+                if name.len() < 18 || name.byte(16) != '.' { continue }
+                let ours = true
+                for i in 0..16 { if !((name.byte(i) >= '0' && name.byte(i) <= '9') || (name.byte(i) >= 'a' && name.byte(i) <= 'f')) { ours = false } }
+                if ours { names.push(move name) }
+            }
+        }
+    }
+    if listed is .Err(_) { [] } else { move names }
+}
+
 /// Writes every note as Markdown, plus a copy of the database, into a new folder.
-priv fn export_all(db: u64, folder: str) needs { Sqlite, std.sys.Fs, std.sys.Clock } fails { StoreError, std.sys.IoError } {
+priv fn export_all(db: u64, directory: str, folder: str) needs { Sqlite, std.sys.Fs, std.sys.Clock } fails { StoreError, std.sys.IoError } {
     let notes = std.path.join(folder, "notes")
     std.sys.Fs.make_dir_all(notes)?
     for note in stored_notes(db)? {
         std.sys.Fs.write_atomic(std.path.join(notes, "${note.name}.md"), note.text)?
     }
+    copy_pictures(directory, notes)?
     // Includes what's still in the -wal file, which copying the .db alone would miss.
     run(db, "VACUUM INTO ?", [.Text(std.path.join(folder, "ichor.db"))])?
 }

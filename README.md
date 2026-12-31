@@ -36,6 +36,12 @@ Markdown is styled as you type. `@fri` becomes a due date, `@mara` becomes a tag
 
 <p align="center"><img src="docs/images/capture.gif" width="640" alt="Typing a release checklist with a due date, a tag and a Linear link, then ticking an item off"></p>
 
+### Paste screenshots into notes
+
+⌘V puts a picture on its own line. Under a task, it moves with the task.
+
+<p align="center"><img src="docs/images/paste.gif" width="640" alt="Pasting a map under a task, then moving another task above it"></p>
+
 ### Put things in order
 
 ⌥↑ and ⌥↓ move an item, and everything indented under it.
@@ -110,7 +116,7 @@ The [full list](docs/guide.md#keys) is in the guide.
 
 ## Your notes
 
-Notes are Markdown in a SQLite database at `~/Library/Application Support/Ichor`. There's no account, no server and no tracking, and Ichor never uses the network. **Export Notes** in the menu bar menu saves them all as Markdown files, with a copy of the database.
+Notes are Markdown in a SQLite database at `~/Library/Application Support/Ichor`. There's no account, no server and no tracking, and Ichor never uses the network. Pictures are kept beside it as ordinary files. **Export Notes** in the menu bar menu saves everything as Markdown files and pictures, with a copy of the database.
 
 ## Build from source
 

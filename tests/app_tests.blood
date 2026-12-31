@@ -819,3 +819,34 @@ test "tags in use" {
     s.current = "new"
     assert suggested_tags(known_tags(s, "@fresh @", "", 100 * day), "fresh") == ["fresh"]
 }
+
+test "pictures" {
+    let mark = "![](images/0123456789abcdef.png)"
+    assert is_picture("    $mark ") && !is_picture("$mark x") && !is_picture("[a](images/b.png)")
+    assert without_links("$mark and ![A map](images/b.png) and [c](https://d.co)") == "image and A map and c"
+    assert note_title("note-1", "$mark\nTrip", "2026-12-30") == "Trip"
+    assert note_title("note-1", "$mark\n", "2026-12-30") == "image"
+    assert !is_blank(mark)
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Sqlite } {
+        let db = open_store(":memory:")?
+        defer Sqlite.close(db)
+        let _ = load("/ichor", db)?
+        assert unused_pictures(db, "/ichor").is_empty()
+        std.sys.Fs.make_dir_all("/ichor/images")?
+        for name in ["0123456789abcdef.png", "1111111111111111.jpg", "2222222222222222.png", "mine.png"] {
+            std.sys.Fs.write("/ichor/images/$name", [1u8, 2u8, 255u8])?
+        }
+        store_note(db, "note-a", "Trip\n$mark", 1000)?
+        store_note(db, "note-b", "![](images/1111111111111111.jpg)", 1000)?
+        // An earlier version still has it.
+        run(db, "INSERT INTO revisions (note_id, body, edited_at, replaced_at) SELECT id, body, 1000, 1000 FROM notes WHERE name = 'note-b'", [])?
+        store_note(db, "note-b", "gone", 1001)?
+        assert unused_pictures(db, "/ichor") == ["/ichor/images/2222222222222222.png"]
+        copy_pictures("/ichor", "/export/notes")?
+        assert std.sys.Fs.read("/export/notes/images/0123456789abcdef.png")? == [1u8, 2u8, 255u8]
+        copy_pictures("/nowhere", "/export/other")?
+        assert !std.sys.Fs.exists("/export/other")?
+        delete_note(db, "note-a")?
+        assert unused_pictures(db, "/ichor").len() == 2
+    }
+}

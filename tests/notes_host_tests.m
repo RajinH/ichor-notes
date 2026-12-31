@@ -53,6 +53,94 @@ static void check(const char *name, BOOL passed) {
     printf("%s %s\n", passed ? "ok   " : "FAIL ", name);
 }
 
+static NSData *test_picture(NSInteger width, NSInteger height, NSBitmapImageFileType type) {
+    NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:width pixelsHigh:height bitsPerSample:8 samplesPerPixel:3
+        hasAlpha:NO isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:0 bitsPerPixel:0];
+    memset(rep.bitmapData, 0x80, (size_t)(rep.bytesPerRow * height));
+    return [rep representationUsingType:type properties:@{}];
+}
+
+static void test_pictures(void) {
+    NSFileManager *files = NSFileManager.defaultManager;
+    NSString *folder = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+    NSData *path = [folder dataUsingEncoding:NSUTF8StringEncoding];
+    ichor_notes_set_folder(path.bytes, path.length);
+    NSData *png = test_picture(200, 100, NSBitmapImageFileTypePNG);
+    NSString *name = save_picture(png);
+    check("a picture is saved as it is", [[NSData dataWithContentsOfFile:picture_path(name)] isEqual:png] && [name hasSuffix:@".png"] && name.length == 20);
+    check("the same one is saved once", [save_picture(png) isEqual:name] && [files contentsOfDirectoryAtPath:[folder stringByAppendingPathComponent:@"images"] error:NULL].count == 1);
+    check("a TIFF becomes a PNG", [save_picture(test_picture(20, 10, NSBitmapImageFileTypeTIFF)) hasSuffix:@".png"]);
+    check("other data isn't a picture", !save_picture([@"hello" dataUsingEncoding:NSUTF8StringEncoding]) && !save_picture([NSData data]));
+
+    NSString *mark = [NSString stringWithFormat:@"![](images/%@)", name];
+    NotesTextView *editor = load(@"");
+    [editor insertPictures:@[name]];
+    expect("a picture in an empty note", [mark stringByAppendingString:@"\n"]);
+    check("the caret goes to the next line", editor.selectedRange.location == editor.string.length);
+    NotesLayoutManager *layout = (NotesLayoutManager *)editor.layoutManager;
+    NotePicture *picture = [editor.textStorage attribute:kPictured atIndex:0 effectiveRange:NULL];
+    CGFloat (^tall)(void) = ^{ return NSHeight([layout lineFragmentRectForGlyphAtIndex:0 effectiveRange:NULL]); };
+    CGFloat closed = tall();
+    check("its line makes room for it", NSEqualSizes(picture.size, NSMakeSize(200, 100)) && closed >= 100 && closed < 115);
+    editor.selectedRange = NSMakeRange(0, 0);
+    check("and shows the Markdown with the caret there", tall() > closed + 10);
+    [editor insertText:@"x" replacementRange:NSMakeRange(0, 0)];
+    check("a line with words isn't a picture", ![editor.textStorage attribute:kPictured atIndex:1 effectiveRange:NULL] && tall() < 40);
+
+    editor = load(@"one two\nthree");
+    editor.selectedRange = NSMakeRange(3, 1);
+    [editor insertPictures:@[name, name]];
+    expect("pictures split a line", [NSString stringWithFormat:@"one\n%@\n%@\ntwo\nthree", mark, mark]);
+    [editor.undoManager undo];
+    expect("undo takes them out", @"one two\nthree");
+    editor = load(@"- [ ] a\n- [ ] b");
+    editor.selectedRange = NSMakeRange(3, 0);
+    [editor insertPictures:@[name]];
+    expect("a picture belongs to its item", [NSString stringWithFormat:@"- [ ] a\n    %@\n- [ ] b", mark]);
+    editor.selectedRange = NSMakeRange(0, 0);
+    [editor moveItemDown:nil];
+    expect("and moves with it", [NSString stringWithFormat:@"- [ ] b\n- [ ] a\n    %@", mark]);
+
+    editor = load([mark stringByAppendingString:@"\nafter"]);
+    editor.selectedRange = NSMakeRange(mark.length + 1, 0);
+    [editor deleteBackward:nil];
+    expect("Backspace below a picture removes it", @"after");
+    editor = load([@"a\n" stringByAppendingString:mark]);
+    [editor deleteBackward:nil];
+    expect("so does Backspace at its end", @"a\n");
+    load([NSString stringWithFormat:@"```\n%@\n```", mark]);
+    check("not in code", ![g_notes.editor.textStorage attribute:kPictured atIndex:5 effectiveRange:NULL]);
+    load(@"![](images/gone.png)\n![](images/../../secret.png)\n");
+    check("missing files and other folders show as text", ![g_notes.editor.textStorage attribute:kPictured atIndex:0 effectiveRange:NULL]
+        && ![g_notes.editor.textStorage attribute:kPictured atIndex:25 effectiveRange:NULL]);
+
+    picture.size = NSMakeSize(4000, 1000);
+    NSSize wide = [layout sizeOf:picture];
+    check("a wide picture fits the window", wide.width <= editor.textContainer.size.width && fabs(wide.width / wide.height - 4) < 0.1);
+    picture.size = NSMakeSize(100, 4000);
+    check("a tall one stops at a limit", [layout sizeOf:picture].height == zoomed(kPictureHeight));
+
+    NSPasteboard *board = [NSPasteboard pasteboardWithUniqueName];
+    [board clearContents];
+    [board setData:png forType:NSPasteboardTypePNG];
+    check("a copied picture is one", has_picture(board));
+    [board setString:@"https://a.co/x.png" forType:NSPasteboardTypeString];
+    check("even with its address", has_picture(board));
+    [board setString:@"Two cells" forType:NSPasteboardTypeString];
+    check("words with a picture of them aren't", !has_picture(board));
+    [board clearContents];
+    [board writeObjects:@[[NSURL fileURLWithPath:picture_path(name)]]];
+    check("a copied picture file is one", has_picture(board));
+    editor = load(@"");
+    [editor pastePictures:board];
+    expect("and pastes", [mark stringByAppendingString:@"\n"]);
+    [board clearContents];
+    [board writeObjects:@[[NSURL fileURLWithPath:@"/etc/hosts"]]];
+    check("other files aren't", !has_picture(board));
+    [board releaseGlobally];
+    [files removeItemAtPath:folder error:NULL];
+}
+
 static void move_item(const char *name, NSString *before, NSString *word, BOOL up, NSString *after) {
     NotesTextView *editor = load(before);
     editor.selectedRange = NSMakeRange([editor.string rangeOfString:word].location, 0);
@@ -507,6 +595,7 @@ int main(void) {
 
         test_goal_dates();
         test_moving();
+        test_pictures();
         NotesTextView *editor = load(@"- [ ] ab");
         editor.selectedRange = NSMakeRange(3, 0);
         type(editor, @"\n");

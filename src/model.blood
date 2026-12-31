@@ -144,9 +144,16 @@ priv fn first_words(text: str) -> str {
     ""
 }
 
+/// Whether a line is only a picture, as in "![](images/1f2e.png)".
+priv fn is_picture(line: str) -> bool {
+    let text = line.trim()
+    text.starts_with("![") && text.contains("](images/") && text.ends_with(")")
+}
+
 priv fn is_blank(text: str) -> bool { first_words(text).is_empty() }
 
-/// Leaves only the words of Markdown links: "[ABC-1](https://…) today" is "ABC-1 today".
+/// Leaves only the words of Markdown links: "[ABC-1](https://…) today" is "ABC-1 today". A
+/// picture is its description, or "image".
 priv fn without_links(text: str) -> str {
     if !text.contains("](") { return text.clone() }
     let out = ""
@@ -161,8 +168,9 @@ priv fn without_links(text: str) -> str {
             rest = rest[middle + 2..rest.len()].clone()
             continue
         }
-        out.push(rest[0..start - 1])
-        out.push(rest[start..middle])
+        let picture = start > 1 && rest.byte(start - 2) == '!'
+        out.push(rest[0..if picture { start - 2 } else { start - 1 }])
+        out.push(if picture && start == middle { "image" } else { rest[start..middle] })
         rest = rest[middle + end + 1..rest.len()].clone()
     }
     out.push(rest)
@@ -211,6 +219,11 @@ priv fn due_label(day: str, today: str) -> str {
 priv fn note_title(name: str, text: str, today: str) -> str {
     if note_date(name) is .Some(date) { return day_label(date, today) }
     let words = without_links(first_words(text))
+    // Words make a better title than a picture above them.
+    for line in std.text.lines(text) {
+        let content = line_content(line)
+        if !content.is_empty() && !is_picture(content) { words = without_links(content); break }
+    }
     if words.is_empty() { "New note" } else { move words }
 }
 

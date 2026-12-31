@@ -57,6 +57,9 @@ extern service NotesHost {
     /// `mods` adds up 1 for command, 2 for shift, 4 for option and 8 for control.
     fn bind(slot: u32, key: [u8], mods: u32, key_code: u32) -> u32 = "ichor_notes_bind"
     fn trash(name: [u8], text: [u8]) -> u32 = "ichor_notes_trash"
+    /// Where pictures are kept, in a folder called "images".
+    fn set_folder(path: [u8]) = "ichor_notes_set_folder"
+    fn trash_file(path: [u8]) -> u32 = "ichor_notes_trash_file"
     fn reveal(path: [u8]) = "ichor_notes_reveal"
     fn alert(title: [u8], detail: [u8]) = "ichor_notes_alert"
 }

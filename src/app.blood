@@ -178,7 +178,7 @@ priv fn export_notes(mut s: State, mut calls: Vec<HostCall>) needs { Sqlite, std
     if s.save_error { return }
     let folder = std.path.join(std.path.join(s.directory, "exports"), local_text(std.sys.Clock.wall(), "%Y-%m-%d %H.%M.%S"))
     s.notice = ""
-    export_all(s.db, folder) catch {
+    export_all(s.db, s.directory, folder) catch {
         StoreError {} => s.notice = "Couldn’t export your notes."
         std.sys.IoError { .. } => s.notice = "Couldn’t export your notes."
     }
@@ -428,6 +428,7 @@ pub fn main() -> u8 {
         defer NotesHost.detach()
         s.clock = clock_now()
         s.version = app_version()
+        NotesHost.set_folder(s.directory)
         bind_all(mut s)
         NotesHost.set_text(s.text)
         NotesHost.show()
@@ -455,6 +456,8 @@ pub fn main() -> u8 {
         }
         s.text = editor_text()
         save_current(mut s)
-        if s.save_error { 1 } else { 0 }
+        if s.save_error { return 1 }
+        for path in unused_pictures(s.db, s.directory) { let _ = NotesHost.trash_file(path) }
+        0
     }
 }

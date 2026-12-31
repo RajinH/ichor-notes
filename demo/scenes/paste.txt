@@ -1,0 +1,19 @@
+size 640 520
+key n cmd
+wait 0.4
+record
+say ⌘V  pastes a picture
+type # Ridge route
+key return
+type [] Check the last climb with @theo
+key esc
+wait 0.3
+picture map.png
+key v cmd
+wait 1.6
+say Under a task, it moves with the task
+type [] Print the paper map
+wait 0.5
+key up opt
+wait 1.8
+stop

@@ -3,6 +3,9 @@
 // hotkey events, and note text crosses as Markdown.
 #import <objc/runtime.h>
 #import <AppKit/AppKit.h>
+#import <CommonCrypto/CommonDigest.h>
+#import <ImageIO/ImageIO.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -26,7 +29,9 @@ static NSString *const kListLine = @"^([ \\t]*)([☐☑•>]|\\d+\\.) ";
 static NSString *const kHeading = @"^(#{1,6}) +";
 // [words](address). The loose one also matches a link that's still being filled in.
 static NSString *const kLink = @"\\[([^\\]\\n]+)\\]\\(((?:[a-zA-Z][a-zA-Z0-9+.\\-]*://|mailto:)[^\\s)]+)\\)";
-static NSString *const kLooseLink = @"\\[([^\\]\\n]*)\\]\\(([^)\\n]*)\\)";
+static NSString *const kLooseLink = @"(?<!!)\\[([^\\]\\n]*)\\]\\(([^)\\n]*)\\)";
+// A picture has a line to itself. The name has no slashes, so it can't lead out of the folder.
+static NSString *const kPicture = @"^([ \\t]*)!\\[[^\\]\\n]*\\]\\(images/([A-Za-z0-9_-][A-Za-z0-9._-]*)\\)[ \\t]*$";
 static NSString *const kDue = @"(?<![\\w@])@(\\d{4}-\\d{2}-\\d{2})(?![\\w-])";
 // A tag such as "@raven". `tags_at` in search.blood reads the same ones.
 static NSString *const kTag = @"(?<![^\\s(])@(\\p{L}[\\p{L}\\p{N}_-]*)";
@@ -34,6 +39,8 @@ static NSString *const kTag = @"(?<![^\\s(])@(\\p{L}[\\p{L}\\p{N}_-]*)";
 static NSString *const kSpeech = @"(?<![\\w\"])(\")(?=[^\\s\"])([^\"\\n]*)(?<=\\S)(\")(?![\\w\"])|(“)(?=\\S)([^“”\\n]+)(?<=\\S)(”)";
 // On a code block, including its ``` lines: which one it is, counted from 0.
 static NSAttributedStringKey const kCodeBlock = @"IchorCode";
+// On a picture's line: its `NotePicture`.
+static NSAttributedStringKey const kPictured = @"IchorPicture";
 static NSAttributedStringKey const kTagged = @"IchorTag";
 static NSAttributedStringKey const kCheckbox = @"IchorCheckbox";
 // On a quote's text: how far in its bar is.
@@ -543,6 +550,119 @@ static NSString *cut(NSString *text, NSUInteger columns) {
 
 static void search_tag(NSString *tag);
 
+#pragma mark - Pictures
+
+static NSString *g_folder;
+static const CGFloat kPictureHeight = 360, kPictureGap = 4;
+
+static NSString *picture_path(NSString *name) { return [[g_folder stringByAppendingPathComponent:@"images"] stringByAppendingPathComponent:name]; }
+
+@interface NotePicture : NSObject
+@property (nonatomic) NSString *name;
+// At 100%, in points.
+@property (nonatomic) NSSize size;
+// The room its indent takes up.
+@property (nonatomic) CGFloat indent;
+@end
+@implementation NotePicture
+@end
+
+// How big a picture is, read from the start of its file. Zero if it's missing or damaged.
+static NSSize picture_size(NSString *name) {
+    static NSMutableDictionary<NSString *, NSValue *> *known;
+    if (!known) known = [NSMutableDictionary dictionary];
+    NSString *path = picture_path(name);
+    if (known[path]) return known[path].sizeValue;
+    CGImageSourceRef source = g_folder ? CGImageSourceCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:path], NULL) : NULL;
+    if (!source) return NSZeroSize;
+    NSDictionary *facts = CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(source, 0, NULL));
+    CFRelease(source);
+    NSSize size = NSMakeSize([facts[(id)kCGImagePropertyPixelWidth] doubleValue], [facts[(id)kCGImagePropertyPixelHeight] doubleValue]);
+    if (size.width < 1 || size.height < 1) return NSZeroSize;
+    if ([facts[(id)kCGImagePropertyOrientation] intValue] >= 5) size = NSMakeSize(size.height, size.width); // On its side.
+    // Screenshots from a Retina display have twice the pixels.
+    CGFloat dense = MAX(1, MIN(2, [facts[(id)kCGImagePropertyDPIWidth] doubleValue] / 72));
+    size = NSMakeSize(size.width / dense, size.height / dense);
+    known[path] = [NSValue valueWithSize:size];
+    return size;
+}
+
+// The picture for drawing `side` pixels along its longer side. If that isn't ready, this gives
+// another size or nothing, and calls `ready` once it is.
+static NSImage *picture_image(NSString *name, CGFloat side, void (^ready)(void)) {
+    static NSCache<NSString *, NSImage *> *cache;
+    static NSMutableSet<NSString *> *loading;
+    if (!cache) { cache = [NSCache new]; cache.totalCostLimit = 96 << 20; loading = [NSMutableSet set]; }
+    NSInteger step = MAX(1, MIN(8, (NSInteger)ceil(side / 512)));
+    NSString *path = picture_path(name);
+    NSString *(^key)(NSInteger) = ^(NSInteger n) { return [NSString stringWithFormat:@"%ld %@", (long)n, path]; };
+    NSString *wanted = key(step);
+    NSImage *image = [cache objectForKey:wanted];
+    if (image) return image;
+    if (![loading containsObject:wanted]) {
+        [loading addObject:wanted];
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            CGImageRef pixels = NULL;
+            CGImageSourceRef source = CGImageSourceCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:path], NULL);
+            if (source) {
+                NSDictionary *how = @{ (id)kCGImageSourceCreateThumbnailFromImageAlways: @YES, (id)kCGImageSourceCreateThumbnailWithTransform: @YES,
+                                       (id)kCGImageSourceShouldCacheImmediately: @YES, (id)kCGImageSourceThumbnailMaxPixelSize: @(step * 512) };
+                pixels = CGImageSourceCreateThumbnailAtIndex(source, 0, (__bridge CFDictionaryRef)how);
+                CFRelease(source);
+            }
+            NSImage *made = pixels ? [[NSImage alloc] initWithCGImage:pixels size:NSZeroSize] : nil;
+            NSUInteger cost = pixels ? CGImageGetBytesPerRow(pixels) * CGImageGetHeight(pixels) : 0;
+            CGImageRelease(pixels);
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (!made) return; // It stays in `loading`, so a damaged file isn't tried again.
+                [loading removeObject:wanted];
+                [cache setObject:made forKey:wanted cost:cost];
+                ready();
+            });
+        });
+    }
+    for (NSInteger n = 8; n > 0; n--) if ((image = [cache objectForKey:key(n)])) return image;
+    return nil;
+}
+
+// Saves a picture, named after its contents so that pasting one twice keeps one file. Returns
+// its name, or nil if it isn't a picture or can't be saved.
+static NSString *save_picture(NSData *data) {
+    CGImageSourceRef source = CGImageSourceCreateWithData((__bridge CFDataRef)data, NULL);
+    if (!source) return nil;
+    NSString *type = (__bridge NSString *)CGImageSourceGetType(source);
+    NSString *ending = type ? @{ @"public.png": @"png", @"public.jpeg": @"jpg", @"com.compuserve.gif": @"gif", @"org.webmproject.webp": @"webp", @"public.heic": @"heic" }[type] : nil;
+    CFRelease(source);
+    if (!ending) {
+        data = [[NSBitmapImageRep imageRepWithData:data] representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+        ending = @"png";
+    }
+    if (!data || !g_folder) return nil;
+    unsigned char hash[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(data.bytes, (CC_LONG)data.length, hash);
+    NSMutableString *name = [NSMutableString string];
+    for (int i = 0; i < 8; i++) [name appendFormat:@"%02x", hash[i]];
+    [name appendFormat:@".%@", ending];
+    NSString *path = picture_path(name);
+    if ([NSFileManager.defaultManager fileExistsAtPath:path]) return name;
+    BOOL saved = [NSFileManager.defaultManager createDirectoryAtPath:path.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:NULL]
+        && [data writeToFile:path options:NSDataWritingAtomic error:NULL];
+    return saved ? name : nil;
+}
+
+static NSArray<NSURL *> *picture_files(NSPasteboard *board) {
+    return [board readObjectsForClasses:@[NSURL.class] options:@{ NSPasteboardURLReadingFileURLsOnlyKey: @YES,
+        NSPasteboardURLReadingContentsConformToTypesKey: @[UTTypeImage.identifier] }];
+}
+// Copied words can bring a picture of themselves along, so words come first. Copying a file or a
+// picture on the web gives its name or address as words, and then the picture is what's wanted.
+static BOOL has_picture(NSPasteboard *board) {
+    if (picture_files(board).count) return YES;
+    if (![board availableTypeFromArray:@[NSPasteboardTypePNG, NSPasteboardTypeTIFF]]) return NO;
+    NSString *words = [board stringForType:NSPasteboardTypeString];
+    return words.length == 0 || lone_link(words) != nil;
+}
+
 #pragma mark - Editor
 
 // Draws the checkbox characters as "[ ]" and "[x]". The text underneath stays plain.
@@ -580,9 +700,37 @@ static void search_tag(NSString *tag);
     [super drawBackgroundForGlyphRange:glyphs atPoint:origin];
 }
 
+// A picture's size on screen.
+- (NSSize)sizeOf:(NotePicture *)picture {
+    NSTextContainer *container = self.textContainers.firstObject;
+    CGFloat room = MAX(zoomed(40), container.size.width - 2 * container.lineFragmentPadding - picture.indent);
+    CGFloat scale = MIN(zoomed(1), MIN(room / picture.size.width, zoomed(kPictureHeight) / picture.size.height));
+    return NSMakeSize(MAX(1, round(picture.size.width * scale)), MAX(1, round(picture.size.height * scale)));
+}
+
+- (void)drawPicture:(NotePicture *)picture at:(NSPoint)corner {
+    NSRect box = { corner, [self sizeOf:picture] };
+    NSTextView *view = self.firstTextView;
+    __weak NSTextView *weak = view;
+    CGFloat dense = view.window.backingScaleFactor ?: 1;
+    NSImage *image = picture_image(picture.name, MAX(NSWidth(box), NSHeight(box)) * dense, ^{ weak.needsDisplay = YES; });
+    NSGraphicsContext.currentContext.imageInterpolation = NSImageInterpolationHigh;
+    [image drawInRect:box fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1 respectFlipped:YES hints:nil];
+    [rgb(kLook.frame) setStroke];
+    [NSBezierPath strokeRect:NSInsetRect(box, 0.5, 0.5)];
+}
+
 - (void)drawGlyphsForGlyphRange:(NSRange)glyphs atPoint:(NSPoint)origin {
     [super drawGlyphsForGlyphRange:glyphs atPoint:origin];
     NSRange chars = [self characterRangeForGlyphRange:glyphs actualGlyphRange:NULL];
+    [self.textStorage enumerateAttribute:kPictured inRange:chars options:0
+                              usingBlock:^(NotePicture *picture, NSRange range, BOOL *stop) {
+        (void)stop;
+        if (!picture) return;
+        NSRect line = [self lineFragmentRectForGlyphAtIndex:[self glyphIndexForCharacterAtIndex:range.location] effectiveRange:NULL];
+        CGFloat edge = self.textContainers.firstObject.lineFragmentPadding + picture.indent;
+        [self drawPicture:picture at:NSMakePoint(round(origin.x + edge), round(origin.y + NSMinY(line)))];
+    }];
     [self.textStorage enumerateAttribute:kCheckbox inRange:chars options:0
                               usingBlock:^(NSNumber *checked, NSRange range, BOOL *stop) {
         (void)stop;
@@ -637,6 +785,8 @@ static void search_tag(NSString *tag);
 @property (nonatomic) NSUInteger dueStart;
 @property (nonatomic) NSString *dueTyped;
 @property (nonatomic) BOOL dueMoved;
+// There may be pictures, which have to fit the window.
+@property (nonatomic) BOOL pictured;
 // Ichor is changing the text itself.
 @property (nonatomic) BOOL replacing;
 @property (nonatomic) DuePicker *picker;
@@ -873,8 +1023,98 @@ static void search_tag(NSString *tag);
         [storage addAttribute:NSBackgroundColorAttributeName value:rgb(kLook.tagBack) range:m.range];
         if (!done) [storage addAttribute:NSForegroundColorAttributeName value:rgb(kLook.accent) range:m.range];
     });
+    each(kPicture, ^(NSTextCheckingResult *m) {
+        if (blocked(m)) return;
+        NSString *name = [text substringWithRange:[m rangeAtIndex:2]];
+        NSSize size = picture_size(name);
+        BOOL shown = NSEqualSizes(size, NSZeroSize) || [self reveals:m.range.location];
+        NotePicture *picture = [NotePicture new];
+        picture.name = name;
+        picture.size = size;
+        picture.indent = [m rangeAtIndex:1].length ? [[text substringWithRange:[m rangeAtIndex:1]] sizeWithAttributes:@{ NSFontAttributeName: base[NSFontAttributeName] }].width : 0;
+        [storage removeAttribute:NSLinkAttributeName range:m.range];
+        [storage addAttributes:@{ NSFontAttributeName: base[NSFontAttributeName], NSForegroundColorAttributeName: faint } range:m.range];
+        if (!shown) hide(m.range);
+        if (NSEqualSizes(size, NSZeroSize)) return;
+        [storage addAttribute:kPictured value:picture range:m.range];
+        [self fitPicture:picture on:[text lineRangeForRange:m.range] shown:shown];
+        self.pictured = YES;
+    });
     [storage endEditing];
     self.typingAttributes = base;
+}
+
+// Makes the line as tall as its picture. The Markdown goes below it while the caret's there.
+- (void)fitPicture:(NotePicture *)picture on:(NSRange)line shown:(BOOL)shown {
+    NSMutableParagraphStyle *tall = [[self baseAttributes][NSParagraphStyleAttributeName] mutableCopy];
+    CGFloat height = [(NotesLayoutManager *)self.layoutManager sizeOf:picture].height + zoomed(kPictureGap);
+    if (shown) height += [self.layoutManager defaultLineHeightForFont:note_font(13, NSFontWeightRegular)];
+    tall.minimumLineHeight = tall.maximumLineHeight = height;
+    tall.lineBreakMode = NSLineBreakByClipping;
+    [self.textStorage addAttribute:NSParagraphStyleAttributeName value:tall range:line];
+}
+
+- (void)setFrameSize:(NSSize)size {
+    BOOL wider = size.width != NSWidth(self.frame);
+    [super setFrameSize:size];
+    if (!wider || !self.pictured || self.textStorage.editedMask != 0) return;
+    NSTextStorage *storage = self.textStorage;
+    [storage beginEditing];
+    [storage enumerateAttribute:kPictured inRange:NSMakeRange(0, storage.length) options:0 usingBlock:^(NotePicture *picture, NSRange range, BOOL *stop) {
+        (void)stop;
+        if (picture) [self fitPicture:picture on:[self.string lineRangeForRange:range] shown:[self reveals:[self.string lineRangeForRange:range].location]];
+    }];
+    [storage endEditing];
+}
+
+// The picture on the line at `location`.
+- (NSTextCheckingResult *)pictureAt:(NSUInteger)location {
+    if ([self codeAt:location].location != NSNotFound) return nil;
+    return [regex(kPicture) firstMatchInString:self.string options:0 range:[self lineAt:location marker:NULL]];
+}
+
+// Puts each picture on a line of its own, and the caret on the line after. Under a list item,
+// they're indented to belong to it.
+- (void)insertPictures:(NSArray<NSString *> *)names {
+    NSRange range = self.selectedRange;
+    NSTextCheckingResult *m = nil;
+    NSRange line = [self lineAt:range.location marker:&m];
+    NSString *before = [self.string substringWithRange:NSMakeRange(line.location, range.location - line.location)];
+    BOOL empty = [before stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet].length == 0;
+    NSString *indent = m && !empty ? [[self.string substringWithRange:[m rangeAtIndex:1]] stringByAppendingString:@"    "]
+        : [before substringWithRange:[regex(@"^[ \\t]*") rangeOfFirstMatchInString:before options:0 range:NSMakeRange(0, before.length)]];
+    if (empty) range = NSMakeRange(line.location, NSMaxRange(range) - line.location);
+    NSMutableString *text = [NSMutableString string];
+    for (NSString *name in names) [text appendFormat:@"%@%@![](images/%@)", empty && !text.length ? @"" : @"\n", indent, name];
+    NSUInteger end = NSMaxRange(range), caret = range.location + text.length + 1;
+    if (end >= self.string.length || [self.string characterAtIndex:end] != '\n') [text appendString:@"\n"];
+    [self breakUndoCoalescing];
+    [self replace:range with:text];
+    self.selectedRange = NSMakeRange(caret, 0);
+    [self scrollRangeToVisible:self.selectedRange];
+}
+
+- (BOOL)validateUserInterfaceItem:(id<NSValidatedUserInterfaceItem>)item {
+    if (item.action == @selector(paste:) && has_picture(NSPasteboard.generalPasteboard)) return YES;
+    return [super validateUserInterfaceItem:item];
+}
+
+- (void)pastePictures:(NSPasteboard *)board {
+    NSMutableArray<NSString *> *names = [NSMutableArray array];
+    NSArray<NSURL *> *files = picture_files(board);
+    NSString *type = [board availableTypeFromArray:@[NSPasteboardTypePNG, NSPasteboardTypeTIFF]];
+    for (NSURL *file in files) {
+        NSData *data = [NSData dataWithContentsOfURL:file options:NSDataReadingMappedIfSafe error:NULL];
+        NSString *name = data ? save_picture(data) : nil;
+        if (name) [names addObject:name];
+    }
+    if (!files.count && type) {
+        NSData *data = [board dataForType:type];
+        NSString *name = data ? save_picture(data) : nil;
+        if (name) [names addObject:name];
+    }
+    if (names.count < MAX(1u, files.count)) NSBeep();
+    if (names.count) [self insertPictures:names];
 }
 
 // A panel with room around the code. The ``` lines are its top and bottom edge, and show their marks
@@ -962,6 +1202,7 @@ static void search_tag(NSString *tag);
 - (BOOL)isCode:(NSRange)range {
     for (NSValue *block in self.codeBlocks)
         if (range.location >= block.rangeValue.location && NSMaxRange(range) <= NSMaxRange(block.rangeValue)) return YES;
+    if ([self pictureAt:range.location]) return YES;
     for (NSTextCheckingResult *m in [regex(@"`[^`\\n]+`") matchesInString:self.string options:0 range:[self.string lineRangeForRange:range]])
         if (range.location >= m.range.location && NSMaxRange(range) <= NSMaxRange(m.range)) return YES;
     return NO;
@@ -1059,6 +1300,10 @@ static void search_tag(NSString *tag);
 }
 - (void)drawInsertionPointInRect:(NSRect)rect color:(NSColor *)color turnedOn:(BOOL)on {
     rect.size.width = [@"0" sizeWithAttributes:@{ NSFontAttributeName: [self caretFont] }].width;
+    if (self.pictured && [self pictureAt:self.selectedRange.location]) { // Beside the Markdown, not the picture.
+        CGFloat height = MIN(NSHeight(rect), [self.layoutManager defaultLineHeightForFont:[self caretFont]]);
+        rect = NSMakeRect(NSMinX(rect), NSMaxY(rect) - height, NSWidth(rect), height);
+    }
     if (on) {
         [[color colorWithAlphaComponent:0.6] setFill];
         NSRectFillUsingOperation(rect, NSCompositingOperationSourceOver);
@@ -1135,6 +1380,15 @@ static void search_tag(NSString *tag);
     (void)[self lineAt:caret.location marker:&m];
     if (m && caret.length == 0 && caret.location == NSMaxRange(m.range) && ![self inCode]) {
         [self replace:NSMakeRange([m rangeAtIndex:2].location, NSMaxRange(m.range) - [m rangeAtIndex:2].location) with:@""];
+        return;
+    }
+    // Takes a picture out in one go, from the end of its line or from the text below it.
+    NSRange line = [self lineAt:caret.location marker:NULL];
+    NSTextCheckingResult *here = caret.length == 0 ? [self pictureAt:caret.location] : nil;
+    if (here && caret.location == NSMaxRange(line)) { [self replace:line with:@""]; return; }
+    if (!here && caret.length == 0 && line.length > 0 && line.location > 0 && caret.location == line.location && [self pictureAt:line.location - 1]) {
+        NSRange above = [self lineAt:line.location - 1 marker:NULL];
+        [self replace:NSMakeRange(above.location, above.length + 1) with:@""];
         return;
     }
     [super deleteBackward:sender];
@@ -1241,7 +1495,8 @@ static void search_tag(NSString *tag);
         NSInteger depth = -1;
         NSTextCheckingResult *m = [regex(kListLine) firstMatchInString:line options:0 range:NSMakeRange(0, line.length)];
         if (block < blocks.count && blocks[block].rangeValue.location <= at) depth = -2;
-        else if (m && [line characterAtIndex:[m rangeAtIndex:2].location] != '>') {
+        else if (!m) m = [regex(kPicture) firstMatchInString:line options:0 range:NSMakeRange(0, line.length)]; // Pictures move like items.
+        if (depth != -2 && m && [line characterAtIndex:[m rangeAtIndex:2].location] != '>') {
             depth = 0;
             for (NSUInteger i = 0; i < [m rangeAtIndex:1].length; i++) depth += [line characterAtIndex:i] == '\t' ? 4 : 1;
         }
@@ -1407,6 +1662,8 @@ static void search_tag(NSString *tag);
 
 - (NSURL *)linkForCaret {
     NSUInteger caret = self.selectedRange.location;
+    NSTextCheckingResult *picture = [self pictureAt:caret];
+    if (picture) return [NSURL fileURLWithPath:picture_path([self.string substringWithRange:[picture rangeAtIndex:2]])];
     NSTextCheckingResult *m = [self link:kLink at:caret];
     if (m) return [NSURL URLWithString:[self.string substringWithRange:[m rangeAtIndex:2]]];
     __block NSURL *found = nil;
@@ -1766,7 +2023,8 @@ static void search_tag(NSString *tag);
 - (void)paste:(id)sender {
     (void)sender;
     NSString *text = [NSPasteboard.generalPasteboard stringForType:NSPasteboardTypeString];
-    if (!text) return;
+    if (![self inCode] && has_picture(NSPasteboard.generalPasteboard)) { [self pastePictures:NSPasteboard.generalPasteboard]; return; }
+    if (!text) { NSBeep(); return; }
     NSRange range = self.selectedRange;
     if ([self inCode]) { [super insertText:[text stringByReplacingOccurrencesOfString:@"\r\n" withString:@"\n"] replacementRange:range]; return; }
     NSString *words = [self.string substringWithRange:range], *address = lone_link(text);
@@ -2544,6 +2802,13 @@ uint32_t ichor_notes_trash(const uint8_t *name, size_t name_len, const uint8_t *
         [files removeItemAtURL:folder error:NULL];
         return moved;
     }
+}
+
+// Where the notes are. Pictures go in its "images" folder.
+void ichor_notes_set_folder(const uint8_t *path, size_t length) { @autoreleasepool { g_folder = string_from(path, length); } }
+
+uint32_t ichor_notes_trash_file(const uint8_t *path, size_t length) {
+    @autoreleasepool { return [NSFileManager.defaultManager trashItemAtURL:[NSURL fileURLWithPath:string_from(path, length)] resultingItemURL:NULL error:NULL]; }
 }
 
 // Opens a folder in Finder, or a file in its usual app.

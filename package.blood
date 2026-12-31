@@ -10,7 +10,7 @@ Package {
             c_sources: ["native/live_loader.c", "native/notes_host.m", "native/sqlite_shim.c"]
             libs: ["sqlite3"]
             c_flags: ["-fobjc-arc"]
-            frameworks: ["AppKit"]
+            frameworks: ["AppKit", "ImageIO", "UniformTypeIdentifiers"]
         }
     }
     deps: [

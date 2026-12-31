@@ -27,7 +27,7 @@ static void key(NSArray<NSString *> *words) {
     if (!codes) codes = @{ @"return": @[@"\r", @36], @"esc": @[@"\x1b", @53], @"tab": @[@"\t", @48], @"delete": @[@"\x7f", @51], @"space": @[@" ", @49],
         @"left": @[@"\uF702", @123], @"right": @[@"\uF703", @124], @"down": @[@"\uF701", @125], @"up": @[@"\uF700", @126],
         @"a": @[@"a", @0], @"d": @[@"d", @2], @"f": @[@"f", @3], @"g": @[@"g", @5], @"q": @[@"q", @12], @"t": @[@"t", @17], @"p": @[@"p", @35],
-        @"k": @[@"k", @40], @"n": @[@"n", @45], @",": @[@",", @43] };
+        @"k": @[@"k", @40], @"v": @[@"v", @9], @"n": @[@"n", @45], @",": @[@",", @43] };
     NSEventModifierFlags mods = ([words containsObject:@"cmd"] ? NSEventModifierFlagCommand : 0) | ([words containsObject:@"shift"] ? NSEventModifierFlagShift : 0)
         | ([words containsObject:@"opt"] ? NSEventModifierFlagOption : 0);
     NSArray *known = codes[words[1]];
@@ -74,6 +74,11 @@ static void run(NSString *line) {
     else if ([words[0] isEqual:@"say"]) g_caption = rest;
     else if ([words[0] isEqual:@"shot"]) [shot() writeToFile:[g_folder stringByAppendingPathComponent:rest] atomically:YES];
     else if ([words[0] isEqual:@"copy"]) { [NSPasteboard.generalPasteboard clearContents]; [NSPasteboard.generalPasteboard setString:rest forType:NSPasteboardTypeString]; }
+    else if ([words[0] isEqual:@"picture"]) { // Next to the scene.
+        NSString *file = [[NSProcessInfo.processInfo.environment[@"ICHOR_SCENE"] stringByDeletingLastPathComponent] stringByAppendingPathComponent:rest];
+        [NSPasteboard.generalPasteboard clearContents];
+        [NSPasteboard.generalPasteboard setData:[NSData dataWithContentsOfFile:file] forType:NSPasteboardTypePNG];
+    }
     else if ([words[0] isEqual:@"size"]) {
         NSRect screen = NSScreen.screens.firstObject.visibleFrame;
         NSSize size = NSMakeSize(words[1].doubleValue, words[2].doubleValue);

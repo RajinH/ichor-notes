@@ -2,6 +2,10 @@
 
 Each release's section here becomes its notes on GitHub.
 
+## 0.4.0
+
+- Paste pictures into notes with ⌘V: screenshots, pictures from the web, and picture files copied in Finder
+
 ## 0.3.0
 
 - Ichor always reopens the note you had open last, including after a restart or on a new day

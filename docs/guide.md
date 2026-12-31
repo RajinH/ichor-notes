@@ -46,6 +46,12 @@ Type `@` and a calendar opens. Type a day, such as `fri`, `tomorrow`, `+3`, `2w`
 
 Type ```` ``` ```` on a line of its own, and the closing one is added below. Add a language, as in ```` ```js ````, to show it as a label and color its comments correctly. `text` turns coloring off. In a block, Return keeps the indent, Tab and Shift-Tab move the selected lines, and spelling, tags, dates and lists are off. The ```` ``` ```` marks show only while the caret is in the block. To leave it, press ↓ past the last line.
 
+## Pictures
+
+⌘V pastes a copied picture on a line of its own. It works with screenshots, pictures copied from a web page, and picture files copied in Finder. Under a list item, the picture is indented and moves with the item. Large pictures shrink to fit the window.
+
+Put the caret on a picture's line to see its Markdown. Backspace from there, or from the start of the line below, removes the picture. ⌘O opens it in its usual app.
+
 ## Tags
 
 Type `@` and a name, such as `@sam`. Click a tag to find every line that has it. Names start with a letter, and capitals don't matter. If a name looks like a day, such as `@may`, press Esc to keep it as typed.
@@ -96,8 +102,9 @@ Everything stays on your Mac, in `~/Library/Application Support/Ichor`:
 
 - `ichor.db` is a SQLite database with your notes, tasks, goals and history. SQLite is part of macOS and runs inside Ichor, so there's no server.
 - `ichor.db-wal` and `ichor.db-shm` belong to the database. Don't delete or move them on their own.
+- `images` holds the pictures you've pasted. A picture that no note uses any more, nor any earlier version of one, goes to the Trash when Ichor quits.
 - `settings.json` holds your keys.
-- `exports` holds what you save with **Export Notes** in the menu bar menu. Each export has your notes as Markdown and a complete copy of the database.
+- `exports` holds what you save with **Export Notes** in the menu bar menu. Each export has your notes as Markdown with their pictures, and a complete copy of the database.
 - `notes` is optional. If there's no database yet, Ichor imports the Markdown files in this folder the first time it opens, and leaves them where they are.
 
 Notes save as you type. Moving a note to the Trash puts a Markdown copy there and deletes the note and its history from the database.
