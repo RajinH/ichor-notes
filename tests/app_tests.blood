@@ -594,7 +594,7 @@ test "the footer drops shortcuts that don't fit" {
 
 test "a long title is cut to fit the header" {
     assert cut_to("today", 100.0) == "today"
-    assert cut_to("a very long note title", 100.0) == "a very long…"
+    assert cut_to("a very long note title", 100.0) == "a very lon…"
     assert cut_to("groceries", 5.0) == "gr…"
 }
 
@@ -858,4 +858,20 @@ test "Hebrew and Arabic in lists" {
     assert with_dates_across("خبز @2027-01-02 @דנה") == "خبز \u{200e}@2027-01-02 @דנה"
     assert with_dates_across("@2027-01-02") == "\u{200e}@2027-01-02"
     assert with_dates_across("a") == "a" && with_dates_across("") == ""
+}
+
+test "the header's date gives way to the title" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Sqlite } {
+        let db = open_store(":memory:")?
+        defer Sqlite.close(db)
+        let s = load("/ichor", db)?
+        assert clock_words(s, 50.0, 500.0) == ""
+        s.clock = "15:43"
+        s.clock_day = local_text(std.time.Timestamp { ns: 1_798_718_400_000_000_000 }, "%d-%m-%Y")
+        assert s.clock_day == "31-12-2026"
+        assert clock_words(s, 50.0, 500.0) == "31-12-2026 15:43"
+        assert clock_words(s, 368.0, 500.0) == "31-12-2026 15:43"
+        assert clock_words(s, 369.0, 500.0) == "15:43"
+        assert clock_words(s, 490.0, 120.0) == ""
+    }
 }

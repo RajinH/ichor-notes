@@ -7,6 +7,7 @@ Each release's section here becomes its notes on GitHub.
 - Paste pictures into notes with ⌘V: screenshots, pictures from the web, and picture files copied in Finder
 - Drag a picture's right edge to resize it
 - Hebrew, Arabic and other right-to-left text: each line starts on the side its first letter calls for, with its checkbox, bullet, quote bar and pictures on that side too
+- The header shows the date beside the time when there's room
 - Spell check, autocorrect, automatic capitals and text replacements are off
 
 ## 0.3.0

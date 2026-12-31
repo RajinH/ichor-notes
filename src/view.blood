@@ -84,24 +84,36 @@ priv fn word_button(mut v: ui.View<Msg>, key: str, word: str, label: str, color:
     v.describe_label(label)
 }
 
+/// A letter at 12 points, rounded up so that what should fit never wraps.
+priv const LETTER_W: f32 = 7.5
+
 /// Width of `text` at 12 points, with the space around it on the frame.
-priv fn frame_width(text: str) -> f32 { chars_of(text).len().to_f32() * 7.3 + 12.0 }
+priv fn frame_width(text: str) -> f32 { chars_of(text).len().to_f32() * LETTER_W + 12.0 }
 
 /// As much of `text` as fits on the frame in `room`.
 priv fn cut_to(text: str, room: f32) -> str {
     let all = chars_of(text)
     if frame_width(text) <= room { return text.clone() }
-    let most = if room > 34.0 { ((room - 12.0) / 7.3).to_u64() } else { 3 }
+    let most = if room > 34.0 { ((room - 12.0) / LETTER_W).to_u64() } else { 3 }
     if all.len() <= most { text.clone() } else { "${text_of(all, 0, most - 1).trim()}…" }
 }
 
-/// The time, beside a small icon.
+/// "31-12-2026 15:43", or just the time if the date doesn't fit beside the whole title.
+priv fn clock_words(s: State, title_w: f32, room: f32) -> str {
+    if s.clock.is_empty() { return "" }
+    let full = "${s.clock_day} ${s.clock}"
+    if title_w + frame_width(full) <= room { return full }
+    let least = if title_w < 100.0 { title_w } else { 100.0 }
+    if least + frame_width(s.clock) <= room { s.clock.clone() } else { "" }
+}
+
+/// The date and time, beside a small icon.
 priv fn draw_clock(mut v: ui.View<Msg>, time: str) {
     let cover = v.style(ui.Style { bg: .Some(hex(BACK)), pad: ui.Insets.xy(5.0, 1.0) })
     let words = v.style(ui.Style { font: mono(12.0), color: .Some(hex(MUTED)) })
     v.row("clock", ui.Box { w: .Hug, align: .Center, gap: 4.0, style: cover }) { mut v =>
         v.system_symbol("icon", "clock", 15.0, 11.0, ui.FACE_MEDIUM, ui.IconTint.Color { color: hex(AMBER) })
-        v.describe_label("Time")
+        v.describe_label("Date and time")
         v.text("words", time, words)
     }
 }
@@ -123,16 +135,14 @@ priv fn draw_header(s: State, mut v: ui.View<Msg>) {
         }
         let away = s.screen != .Note
         // The title comes first. The menu bar has a clock too.
-        let title_w = frame_width(title)
-        let clock_w = frame_width(s.clock) + ICON_W
-        let show_clock = !s.clock.is_empty() && room - (if title_w < 100.0 { title_w } else { 100.0 }) >= clock_w
-        let room = if show_clock { room - clock_w } else { room }
+        let clock = clock_words(s, frame_width(title), room - ICON_W)
+        let room = if clock.is_empty() { room } else { room - frame_width(clock) - ICON_W }
         let clip = v.style(ui.Style { clip_children: true })
         v.row("title", ui.Box { w: .Hug, max_w: if room > 40.0 { room } else { 40.0 }, h: .Hug, style: clip }) { mut v =>
             on_frame(mut v, "words", cut_to(title, room), AMBER)
         }
         v.space()
-        if show_clock { draw_clock(mut v, s.clock) }
+        if !clock.is_empty() { draw_clock(mut v, clock) }
         // Settings only needs the way back, which leaves room for the title when zoomed in.
         word_button(mut v, "browse", if away { "back" } else { "list" },
             if away { "Back to note" } else { "Browse notes" }, MUTED, if away { .Back } else { .Browse })

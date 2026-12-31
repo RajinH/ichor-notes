@@ -360,6 +360,7 @@ priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>)
     if msg is .TagStarted | .TagTyped { suggest_tags(mut s, msg is .TagStarted); return }
     // Not something the person did, so it leaves everything else alone.
     s.clock = clock_now()
+    s.clock_day = local_text(std.sys.Clock.wall(), "%d-%m-%Y")
     if msg is .Clock {
         if s.screen == .Goals { next_day(mut s) }
         return
@@ -427,6 +428,7 @@ pub fn main() -> u8 {
         if NotesHost.attach(window.host_handle(), HEADER_H, FOOTER_H, HEADER_BUTTONS_W) == 0 { return 2 }
         defer NotesHost.detach()
         s.clock = clock_now()
+        s.clock_day = local_text(std.sys.Clock.wall(), "%d-%m-%Y")
         s.version = app_version()
         NotesHost.set_folder(s.directory)
         bind_all(mut s)
