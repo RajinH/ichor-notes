@@ -92,7 +92,7 @@ Ichor isn't notarized by Apple, so macOS blocks it the first time, whichever way
 1. Open Ichor, and close the warning.
 2. Go to **System Settings > Privacy & Security**, scroll down, and click **Open Anyway** next to Ichor.
 
-If you'd rather not, [build it yourself](#build-from-source). An app built on your own Mac opens normally.
+You'll probably need to do this again after each update. If you'd rather not, [build it yourself](#build-from-source). An app built on your own Mac opens normally.
 
 Ichor has no Dock icon. Look for the drop in the menu bar.
 
