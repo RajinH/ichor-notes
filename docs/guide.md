@@ -34,7 +34,7 @@ You can change any of these except Esc and ⌘W in **settings**. Press ⌘, and 
 
 ## Writing
 
-Ichor opens the note you had open last. It leaves your words as you type them, with no spell check, autocorrect or automatic capitals. ⌘T opens a page for today, named after the date.
+Ichor opens the note you had open last. It leaves your words as you type them, with no spell check, autocorrect, automatic capitals or text replacements. ⌘T opens a page for today, named after the date.
 
 Type `[] ` to start a checklist or `- ` for bullets. Return continues a list, and Return on an empty item ends it. Tab indents. ⌥↑ and ⌥↓ move an item past the one above or below, along with everything indented under it. An indented item at the end of its group goes to the next parent, and numbered lists stay in order. Select several items to move them together. `# Heading`, `**bold**`, `*italic*`, `` `code` `` and links are styled as you type. Words in "double quotes" turn italic and amber. Headings come in three sizes, and their `#` marks show only while the caret is on that line. A line that starts with `> ` is quieter, with a bar beside it, which suits a subtitle under a heading. Return continues it, and Return on an empty line ends it. In the browser, use the arrow keys and Return to open a note, and ⌘⌫ to move one to the Trash.
 

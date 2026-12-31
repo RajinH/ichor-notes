@@ -285,8 +285,6 @@ static void test_tags(void) {
     check("addresses, dates and code aren't tags", !tag(editor, 14) && !tag(editor, 24) && !tag(editor, 44));
     check("a tag can be in parentheses", [tag(editor, 37) isEqual:@"@Zoë"]);
     editor.selectedRange = NSMakeRange(0, 0);
-    check("a tag can't be corrected", ![editor shouldChangeTextInRange:NSMakeRange(5, 5) replacementString:@"Raven"]
-          && [editor shouldChangeTextInRange:NSMakeRange(0, 3) replacementString:@"Asks"]);
     g_last_command = 0;
     editor.selectedRange = NSMakeRange(10, 0);
     [editor openLink:nil];
@@ -346,8 +344,7 @@ static void test_code(void) {
     editor.selectedRange = NSMakeRange(at(@"const"), 0);
     check("and show inside it", [ink(at(@"```js")) isEqual:rgb(kLook.faint)]);
     check("without moving anything", fabs(height() - closed) < 0.5);
-    check("shortcuts stay as typed in code", [editor isCode:NSMakeRange(at(@"const"), 5)] && ![editor isCode:NSMakeRange(0, 2)]);
-    check("nothing checks or corrects spelling", !editor.continuousSpellCheckingEnabled && !editor.automaticSpellingCorrectionEnabled);
+    check("words stay as typed", !editor.continuousSpellCheckingEnabled && !editor.automaticSpellingCorrectionEnabled && !editor.automaticTextReplacementEnabled);
     editor.selectedRange = NSMakeRange(at(@"const"), 0);
     [editor toggleTask:nil]; [editor toggleBold:nil]; [editor addDue:nil];
     expect("list, bold and date keys leave code alone", note);

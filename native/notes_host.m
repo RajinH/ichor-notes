@@ -807,8 +807,6 @@ static BOOL has_picture(NSPasteboard *board) {
 @property (nonatomic) BOOL dueMoved;
 // There may be pictures, which have to fit the window.
 @property (nonatomic) BOOL pictured;
-// Ichor is changing the text itself.
-@property (nonatomic) BOOL replacing;
 @property (nonatomic) DuePicker *picker;
 // Command-D asks for a day, so it doesn't suggest tags.
 @property (nonatomic) BOOL dueOnly;
@@ -1219,16 +1217,6 @@ static BOOL has_picture(NSPasteboard *board) {
 }
 - (BOOL)inCode { return [self codeAt:self.selectedRange.location].location != NSNotFound; }
 
-// Whether shortcuts such as "omw" are beside the point: code blocks with their ``` lines, `code` and pictures.
-- (BOOL)isCode:(NSRange)range {
-    for (NSValue *block in self.codeBlocks)
-        if (range.location >= block.rangeValue.location && NSMaxRange(range) <= NSMaxRange(block.rangeValue)) return YES;
-    if ([self pictureAt:range.location]) return YES;
-    for (NSTextCheckingResult *m in [regex(@"`[^`\\n]+`") matchesInString:self.string options:0 range:[self.string lineRangeForRange:range]])
-        if (range.location >= m.range.location && NSMaxRange(range) <= NSMaxRange(m.range)) return YES;
-    return NO;
-}
-
 // How far the code is indented by each step: its smallest indent, or 4.
 - (NSString *)indentIn:(NSRange)body {
     __block NSUInteger least = 0;
@@ -1341,10 +1329,7 @@ static BOOL has_picture(NSPasteboard *board) {
 - (void)postEdited { post(CommandEdited); }
 
 - (void)replace:(NSRange)range with:(NSString *)text {
-    self.replacing = YES;
-    BOOL allowed = [self shouldChangeTextInRange:range replacementString:text];
-    self.replacing = NO;
-    if (!allowed) return;
+    if (![self shouldChangeTextInRange:range replacementString:text]) return;
     [self.textStorage replaceCharactersInRange:range withString:text];
     [self didChangeText];
 }
@@ -1955,21 +1940,10 @@ static BOOL has_picture(NSPasteboard *board) {
     return YES;
 }
 
-// Words stay as they're typed. This turns off capitals at the start of a sentence too.
+// Words stay as they're typed: no corrections, no capitals at the start of a sentence, and no
+// replacements from System Settings, such as "omw".
 - (BOOL)isAutomaticSpellingCorrectionEnabled { return NO; }
-
-// Shortcuts such as "omw" stay as typed in code.
-- (BOOL)isAutomaticTextReplacementEnabled { return [super isAutomaticTextReplacementEnabled] && ![self isCode:NSMakeRange(MIN(self.selectedRange.location, self.string.length), 0)]; }
-
-// A shortcut that expands late, when the caret has moved on, would make a different tag. Only typing
-// replaces the selection.
-- (BOOL)shouldChangeTextInRange:(NSRange)range replacementString:(NSString *)text {
-    if (!self.replacing && range.length > 0 && text.length > 0 && !self.hasMarkedText && !self.undoManager.isUndoing
-        && !self.undoManager.isRedoing && !NSEqualRanges(range, self.selectedRange) && NSMaxRange(range) <= self.string.length)
-        for (NSTextCheckingResult *m in [regex(kTag) matchesInString:self.string options:0 range:[self.string lineRangeForRange:range]])
-            if (range.location >= m.range.location && NSMaxRange(range) <= NSMaxRange(m.range)) return NO;
-    return [super shouldChangeTextInRange:range replacementString:text];
-}
+- (BOOL)isAutomaticTextReplacementEnabled { return NO; }
 
 - (BOOL)resignFirstResponder {
     [self closePicker];
