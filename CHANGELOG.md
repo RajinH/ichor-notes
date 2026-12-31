@@ -4,7 +4,7 @@ Each release's section here becomes its notes on GitHub.
 
 ## 0.5.0
 
-- API keys, passwords and recovery codes are hidden when you paste them, as in `sk••••••3f9`. Click one to show it. It hides again when you move away
+- API keys, passwords and recovery codes are hidden when you paste them, as in `sk******3f9`. Click one to show it. It hides again when you move away
 - ⇧⌘H hides any text, or stops hiding it
 - Copying hidden text gives the real value, and asks clipboard histories not to keep it
 

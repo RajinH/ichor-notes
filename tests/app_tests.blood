@@ -877,13 +877,13 @@ test "the header's date gives way to the title" {
 }
 
 test "secrets stay hidden in titles and search" {
-    assert without_secrets("key ||abcdefghijklmnop|| end") == "key ab••••••nop end"
-    assert without_secrets("pin ||1234||") == "pin ••••••"
-    assert without_secrets("||pässwörd-längre|| ||x||") == "pä••••••gre ||x||"
+    assert without_secrets("key ||abcdefghijklmnop|| end") == "key ab******nop end"
+    assert without_secrets("pin ||1234||") == "pin ******"
+    assert without_secrets("||pässwörd-längre|| ||x||") == "pä******gre ||x||"
     assert without_secrets("a||b||c || d ||") == "a||b||c || d ||"
     assert without_secrets("||open") == "||open" && without_secrets("") == "" && without_secrets("||||||||") == "||||||||"
-    assert note_title("note-a", "# ||abcdefghijklmnop||", "2026-12-31") == "ab••••••nop"
+    assert note_title("note-a", "# ||abcdefghijklmnop||", "2026-12-31") == "ab******nop"
     let notes = [Note { name: "note-a", text: "title\n- [ ] use ||abcdefghijklmnop||", edited_at: 0 }].to_vec()
-    assert search_notes(notes, "use", "2026-12-31")[0].text == "use ab••••••nop"
+    assert search_notes(notes, "use", "2026-12-31")[0].text == "use ab******nop"
     assert search_notes(notes, "efgh", "2026-12-31").is_empty()
 }

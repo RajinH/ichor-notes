@@ -44,8 +44,8 @@ static NSAttributedStringKey const kCodeBlock = @"IchorCode";
 static NSAttributedStringKey const kPictured = @"IchorPicture";
 static NSAttributedStringKey const kTagged = @"IchorTag";
 static NSAttributedStringKey const kCheckbox = @"IchorCheckbox";
-// On the first character of a secret that's out of sight, where its dots go.
-static NSAttributedStringKey const kDots = @"IchorDots";
+// On the first character of a secret that's out of sight, where its stars go.
+static NSAttributedStringKey const kStars = @"IchorStars";
 // What's hidden, on all of it.
 static NSAttributedStringKey const kHiding = @"IchorHiding";
 // Copied text as it is in the note, with the bars around its secrets.
@@ -824,15 +824,15 @@ static BOOL has_picture(NSPasteboard *board) {
         NSString *words = checked.boolValue ? @"[x]" : @"[ ]";
         [words drawAtPoint:NSMakePoint(origin.x + NSMinX([self checkboxAt:range.location]), baseline - font.ascender) withAttributes:style];
     }];
-    [self.textStorage enumerateAttribute:kDots inRange:chars options:0
-                              usingBlock:^(NSString *dots, NSRange range, BOOL *stop) {
+    [self.textStorage enumerateAttribute:kStars inRange:chars options:0
+                              usingBlock:^(NSString *stars, NSRange range, BOOL *stop) {
         (void)stop;
-        if (!dots) return;
+        if (!stars) return;
         NSUInteger glyph = [self glyphIndexForCharacterAtIndex:range.location];
         NSRect line = [self lineFragmentRectForGlyphAtIndex:glyph effectiveRange:NULL];
         NSPoint at = [self locationForGlyphAtIndex:glyph];
         NSFont *font = note_font(13, NSFontWeightRegular);
-        [dots drawAtPoint:NSMakePoint(origin.x + NSMinX(line) + at.x, origin.y + NSMinY(line) + at.y - font.ascender)
+        [stars drawAtPoint:NSMakePoint(origin.x + NSMinX(line) + at.x, origin.y + NSMinY(line) + at.y - font.ascender)
            withAttributes:@{ NSFontAttributeName: font, NSForegroundColorAttributeName: rgb(kLook.code) }];
     }];
     // Line fragments touch, so a quote's bar runs on from line to line.
@@ -1162,8 +1162,8 @@ static BOOL has_picture(NSPasteboard *board) {
         hide(bars[0]);
         hide(bars[1]);
         hide(middle);
-        NSString *dots = @"••••••";
-        [storage addAttributes:@{ kDots: dots, NSKernAttributeName: @([dots sizeWithAttributes:@{ NSFontAttributeName: base[NSFontAttributeName] }].width) }
+        NSString *stars = @"******";
+        [storage addAttributes:@{ kStars: stars, NSKernAttributeName: @([stars sizeWithAttributes:@{ NSFontAttributeName: base[NSFontAttributeName] }].width) }
                          range:[text rangeOfComposedCharacterSequenceAtIndex:middle.location]];
         [storage addAttribute:kHiding value:@(m.range.location) range:m.range];
     }

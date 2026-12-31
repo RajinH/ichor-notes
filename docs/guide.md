@@ -63,7 +63,7 @@ In search, the matching letters of a right-to-left line aren't picked out in col
 
 ## Hidden text
 
-Paste an API key, password or recovery code, and only its first 2 and last 3 characters show: `sk••••••3f9`. Anything under 12 characters is all dots. It's hidden in titles and search too.
+Paste an API key, password or recovery code, and only its first 2 and last 3 characters show: `sk******3f9`. Anything under 12 characters is all stars. It's hidden in titles and search too.
 
 - **Show it:** click it. It hides again when the caret leaves, you open another note, or the window hides.
 - **Copy it without showing it:** right-click it, or select it and press ⌘C. You get the real value, marked so that clipboard histories that follow the convention skip it.
