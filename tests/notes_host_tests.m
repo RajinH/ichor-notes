@@ -271,6 +271,150 @@ static void test_directions(void) {
     check("the next note starts over", !editor.mixed);
 }
 
+static void hides(NSString *text, NSString *want) {
+    NSString *got = hide_secrets(text, NO, NO);
+    if ([got isEqual:want]) { printf("ok    hides %s\n", [want componentsSeparatedByString:@"\n"][0].UTF8String); return; }
+    g_failures++;
+    printf("FAIL  hiding secrets\n  want: %s\n  got:  %s\n", want.debugDescription.UTF8String, got.debugDescription.UTF8String);
+}
+static void leaves(NSString *text) { hides(text, text); }
+
+// All made up. The keys are put together here so that scanners don't take them for real ones.
+static void test_finding_secrets(void) {
+    NSString *mixed = @"q7Rk2ZpX9vLm4TbW8sNc3HdY";
+    for (NSString *start in @[@"sk-", @"sk-ant-api03-", @"sk-proj-", @"sk_live_", @"rk_test_", @"whsec_", @"glpat-", @"GOCSPX-", @"xoxb-"]) {
+        NSString *key = [start stringByAppendingString:mixed];
+        hides(key, [NSString stringWithFormat:@"||%@||", key]);
+    }
+    for (NSString *start in @[@"ghp_", @"github_pat_", @"npm_", @"hf_"]) {
+        NSString *key = [start stringByAppendingString:[mixed stringByAppendingString:@"aB3dE5fG7hJ9"]];
+        hides(key, [NSString stringWithFormat:@"||%@||", key]);
+    }
+    NSString *aws = @"AK" "IAQ7RK2ZPX9VLM4TBW";
+    hides([NSString stringWithFormat:@"- [ ] rotate %@ today", aws], [NSString stringWithFormat:@"- [ ] rotate ||%@|| today", aws]);
+    NSString *jwt = @"ey" "JhbGciOiJIUzI1NiJ9.ey" "JzdWIiOiIxMjM0In0.c2lnbmF0dXJl";
+    hides(jwt, [NSString stringWithFormat:@"||%@||", jwt]);
+    hides([@"AWS: " stringByAppendingString:@"wJalrXUt7FEMIK7MDENG/bPxRfi3CYzK9q2w"], @"AWS: ||wJalrXUt7FEMIK7MDENG/bPxRfi3CYzK9q2w||");
+    hides(@"DB_PASSWORD=supersecret\nexport API_KEY=\"abc123def\"\nPORT=8080\nDEBUG_TOKEN=true", @"DB_PASSWORD=||supersecret||\nexport API_KEY=\"||abc123def||\"\nPORT=8080\nDEBUG_TOKEN=true");
+    hides(@"wifi password: hunter22!", @"wifi password: ||hunter22!||");
+    hides(@"\"client_secret\": \"a1b2c3d4e5\",", @"\"client_secret\": \"||a1b2c3d4e5||\",");
+    hides(@"postgres://sam:hunter22@db.example.com/app", @"postgres://sam:||hunter22||@db.example.com/app");
+    hides(@"a1b2c-3d4e5\nf6g7h-8i9j0\nk1l2m-3n4o5\np6q7r-8s9t0\nu1v2w-3x4y5", @"||a1b2c-3d4e5||\n||f6g7h-8i9j0||\n||k1l2m-3n4o5||\n||p6q7r-8s9t0||\n||u1v2w-3x4y5||");
+    hides(@"Backup codes\n1. 1234 5678\n2. 8765 4321", @"Backup codes\n1. ||1234 5678||\n2. ||8765 4321||");
+    hides(@"abandon ability able about above absent absorb abstract absurd abuse access accident",
+          @"||abandon ability able about above absent absorb abstract absurd abuse access accident||");
+    hides(@"-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBg\n-----END PRIVATE KEY-----\nafter", @"-----BEGIN PRIVATE KEY-----\n||MIIEvQIBADANBg||\n-----END PRIVATE KEY-----\nafter");
+    hides(@"```\nTOKEN=supersecret\nif (a ||done|| b)\n```", @"```\nTOKEN=supersecret\nif (a ||done|| b)\n```");
+    NSString *known = [@"sk" "-" stringByAppendingString:mixed];
+    hides([NSString stringWithFormat:@"```\nkey = \"%@\"\n```", known], [NSString stringWithFormat:@"```\nkey = \"||%@||\"\n```", known]);
+    check("a password manager's text is all hidden", [hide_secrets(@"correct horse", YES, NO) isEqual:@"||correct horse||"]);
+
+    for (NSString *text in @[
+        @"password: required", @"the token is refreshed every hour", @"reset password: see the wiki", @"secret: tell nobody",
+        @"token = getToken()", @"const apiKey = process.env.API_KEY", @"password: string;", @"tokens: 2026-12-31",
+        @"3f786850e387550fdab836ed7e6dc881de23001b", @"commit 9fceb02d0ae598e95dc970b74767f19372d61af8", @"550e8400-e29b-41d4-a716-446655440000",
+        @"https://docs.google.com/document/d/1q7Rk2ZpX9vLm4TbW8sNc3HdYaB3dE5fG7hJ9/edit", @"https://youtu.be/dQw4w9WgXcQ?t=42", @"https://example.com/reset?token=abc123def",
+        @"NSPasteboardTypeFileURLPromise", @"applicationDidFinishLaunching2Times", @"/Users/sam/Library/Application2Support/Ichor3", @"IMG_20261231_Screenshot_2027.png",
+        @"buy milk\ncall sam\npay rent\nfix lamp\nbook gym", @"2026-12-31\n2027-01-01\n2027-01-02\n2027-01-03\n2027-01-04",
+        @"PROJ-1234\nPROJ-1235\nPROJ-1236\nPROJ-1237\nPROJ-1238", @"we should buy milk and eggs then call sam about the party tomorrow", @"a||b||c", @"+44 20 7946 0958" ]) leaves(text);
+}
+
+static NSString *copied(NotesTextView *editor, NSPasteboard *board) {
+    [board clearContents];
+    [board declareTypes:@[NSPasteboardTypeString] owner:nil];
+    [editor writeSelectionToPasteboard:board type:NSPasteboardTypeString];
+    return [board stringForType:NSPasteboardTypeString];
+}
+
+static void test_hiding(void) {
+    NSString *note = @"key ||abcdefghijklmnop|| end";
+    NotesTextView *editor = load(note);
+    BOOL (^out)(NSString *) = ^BOOL(NSString *word) {
+        return [[editor.textStorage attribute:NSFontAttributeName atIndex:[editor.string rangeOfString:word].location effectiveRange:NULL] pointSize] < 1;
+    };
+    check("a secret shows only its ends", out(@"||") && !out(@"ab") && out(@"cdef") && out(@"lm") && !out(@"nop") && !out(@"end"));
+    CGFloat wide = NSWidth([editor.layoutManager usedRectForTextContainer:editor.textContainer]);
+    load(@"key ||abcdefghijklmnopqrstuvwxyznop|| end");
+    check("its length doesn't show", fabs(wide - NSWidth([editor.layoutManager usedRectForTextContainer:editor.textContainer])) < 1);
+    load(@"pin ||1234||");
+    check("a short one shows nothing", out(@"1234"));
+    load(@"```\nif (a ||done|| b)\n```\n");
+    check("|| in code is left alone", !out(@"done"));
+
+    load(note);
+    NSUInteger from = 4, to = 24;
+    editor.selectedRange = NSMakeRange(from, 0);
+    [editor moveRight:nil];
+    check("the caret steps over it", editor.selectedRange.location == to);
+    [editor moveLeft:nil];
+    check("and back", editor.selectedRange.location == from);
+    editor.selectedRange = NSMakeRange(2, 0);
+    editor.selectedRange = NSMakeRange(2, 6);
+    check("a selection takes in all of it", NSMaxRange(editor.selectedRange) == to);
+    editor.selectedRange = NSMakeRange(to, 0);
+    [editor deleteBackward:nil];
+    expect("Backspace takes all of it", @"key  end");
+    load(note);
+    editor.selectedRange = NSMakeRange(from, 0);
+    [editor deleteForward:nil];
+    expect("so does Forward Delete", @"key  end");
+    load(note);
+    editor.selectedRange = NSMakeRange(to, 0);
+    [editor deleteWordBackward:nil];
+    expect("and Option-Backspace", @"key  end");
+    load(note);
+    editor.selectedRange = NSMakeRange(to, 0);
+    type(editor, @"x");
+    check("typing right after it doesn't show it", out(@"cdef"));
+
+    load(note);
+    [editor showSecret:NSMakeRange(from, to - from)];
+    check("opening it shows it", !out(@"cdef") && !out(@"||"));
+    type(editor, @"qr");
+    expect("and it can be changed", @"key ||abcdefghijklmnopqr|| end");
+    check("while it stays open", !out(@"cdef"));
+    editor.selectedRange = NSMakeRange(0, 0);
+    check("leaving hides it", out(@"cdef") && editor.openedSecret.location == NSNotFound);
+    [editor showSecret:NSMakeRange(from, to + 2 - from)];
+    [editor hideSecret];
+    check("so does closing the window", out(@"cdef") && editor.selectedRange.location == to + 2);
+    [editor showSecret:NSMakeRange(from, to + 2 - from)];
+    load(note);
+    check("and opening another note", out(@"cdef"));
+
+    NSRect box = [editor.layoutManager boundingRectForGlyphRange:NSMakeRange(from, to - from) inTextContainer:editor.textContainer];
+    NSRange (^under)(CGFloat) = ^(CGFloat x) {
+        NSPoint point = [editor convertPoint:NSMakePoint(x + editor.textContainerOrigin.x, NSMidY(box) + editor.textContainerOrigin.y) toView:nil];
+        return [editor secretUnder:[NSEvent mouseEventWithType:NSEventTypeLeftMouseDown location:point modifierFlags:0 timestamp:0 windowNumber:0 context:nil eventNumber:0 clickCount:1 pressure:1]];
+    };
+    BOOL all = YES;
+    for (CGFloat x = NSMinX(box) + 1; x < NSMaxX(box) - 1; x++) all = all && under(x).location == from;
+    check("a click anywhere on it finds it", all && NSWidth(box) > 60);
+    check("and not beside it", under(NSMinX(box) - 3).location == NSNotFound && under(NSMaxX(box) + 3).location == NSNotFound);
+
+    NSPasteboard *board = [NSPasteboard pasteboardWithUniqueName];
+    [editor selectAll:nil];
+    check("copying gives the real value", [copied(editor, board) isEqual:@"key abcdefghijklmnop end"]);
+    check("and asks clipboard histories to skip it", [board availableTypeFromArray:@[kConcealed]] != nil);
+    check("pasting it back keeps it hidden", [[editor incoming:board] isEqual:note]);
+    load(@"plain");
+    [editor selectAll:nil];
+    (void)copied(editor, board);
+    check("other text copies as usual", [board availableTypeFromArray:@[kConcealed]] == nil);
+    [board declareTypes:@[NSPasteboardTypeString, kConcealed] owner:nil];
+    [board setString:@"correct horse" forType:NSPasteboardTypeString];
+    [board setString:@"" forType:kConcealed];
+    check("a password manager's text comes in hidden", [[editor incoming:board] isEqual:@"||correct horse||"]);
+    [board releaseGlobally];
+
+    load(@"code hunter22 ok");
+    editor.selectedRange = NSMakeRange(7, 0);
+    [editor toggleSecret:nil];
+    expect("Hide Text hides the word at the caret", @"code ||hunter22|| ok");
+    [editor toggleSecret:nil];
+    expect("and again takes the bars off", @"code hunter22 ok");
+}
+
 // Without a window, AppKit doesn't type what the editor leaves to it, so this does.
 static void press(NotesTextView *editor, unsigned short code, NSEventModifierFlags mods) {
     BOOL types = (code == 49 || code == 36) && (editor.list || editor.picker);
@@ -679,6 +823,8 @@ int main(void) {
         test_moving();
         test_pictures();
         test_directions();
+        test_finding_secrets();
+        test_hiding();
         NotesTextView *editor = load(@"- [ ] ab");
         editor.selectedRange = NSMakeRange(3, 0);
         type(editor, @"\n");

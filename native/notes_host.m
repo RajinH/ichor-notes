@@ -44,6 +44,14 @@ static NSAttributedStringKey const kCodeBlock = @"IchorCode";
 static NSAttributedStringKey const kPictured = @"IchorPicture";
 static NSAttributedStringKey const kTagged = @"IchorTag";
 static NSAttributedStringKey const kCheckbox = @"IchorCheckbox";
+// On the first character of a secret that's out of sight, where its dots go.
+static NSAttributedStringKey const kDots = @"IchorDots";
+// What's hidden, on all of it.
+static NSAttributedStringKey const kHiding = @"IchorHiding";
+// Copied text as it is in the note, with the bars around its secrets.
+static NSPasteboardType const kOwnText = @"io.github.rajinh.ichor.text";
+// How password managers mark what they copy, and clipboard histories know to skip it.
+static NSPasteboardType const kConcealed = @"org.nspasteboard.ConcealedType";
 // On a quote's text: how far in its bar is.
 static NSAttributedStringKey const kQuote = @"IchorQuote";
 
@@ -110,6 +118,8 @@ static BOOL has_rtl(NSString *text) {
     }
     return [text rangeOfCharacterFromSet:letters].location != NSNotFound;
 }
+
+#include "secrets.h"
 
 // Applies `change` to every line outside ``` fences, where list markers are just text.
 static NSString *map_lines(NSString *text, NSString *(^change)(NSString *line)) {
@@ -814,6 +824,17 @@ static BOOL has_picture(NSPasteboard *board) {
         NSString *words = checked.boolValue ? @"[x]" : @"[ ]";
         [words drawAtPoint:NSMakePoint(origin.x + NSMinX([self checkboxAt:range.location]), baseline - font.ascender) withAttributes:style];
     }];
+    [self.textStorage enumerateAttribute:kDots inRange:chars options:0
+                              usingBlock:^(NSString *dots, NSRange range, BOOL *stop) {
+        (void)stop;
+        if (!dots) return;
+        NSUInteger glyph = [self glyphIndexForCharacterAtIndex:range.location];
+        NSRect line = [self lineFragmentRectForGlyphAtIndex:glyph effectiveRange:NULL];
+        NSPoint at = [self locationForGlyphAtIndex:glyph];
+        NSFont *font = note_font(13, NSFontWeightRegular);
+        [dots drawAtPoint:NSMakePoint(origin.x + NSMinX(line) + at.x, origin.y + NSMinY(line) + at.y - font.ascender)
+           withAttributes:@{ NSFontAttributeName: font, NSForegroundColorAttributeName: rgb(kLook.code) }];
+    }];
     // Line fragments touch, so a quote's bar runs on from line to line.
     [self.textStorage enumerateAttribute:kQuote inRange:chars options:0
                               usingBlock:^(NSNumber *inset, NSRange range, BOOL *stop) {
@@ -852,6 +873,8 @@ static BOOL has_picture(NSPasteboard *board) {
 @property (nonatomic) NSRange revealed;
 // The link the caret is inside, which shows its address.
 @property (nonatomic) NSRange openedLink;
+// The secret that's been clicked to show it. It hides again when the caret leaves.
+@property (nonatomic) NSRange openedSecret;
 // Where the "@" is while a due date is being picked, or NSNotFound.
 @property (nonatomic) NSUInteger dueStart;
 @property (nonatomic) NSString *dueTyped;
@@ -1119,6 +1142,31 @@ static BOOL has_picture(NSPasteboard *board) {
         [self fitPicture:picture on:[text lineRangeForRange:m.range] shown:shown];
         self.pictured = YES;
     });
+    for (NSTextCheckingResult *m in [self secretsIn:all]) {
+        NSRange value = [m rangeAtIndex:1];
+        NSDictionary *look = @{ NSFontAttributeName: base[NSFontAttributeName], NSForegroundColorAttributeName: rgb(kLook.code), NSBackgroundColorAttributeName: rgb(kLook.tagBack) };
+        for (NSAttributedStringKey key in @[NSLinkAttributeName, kTagged, NSStrikethroughStyleAttributeName, NSKernAttributeName]) [storage removeAttribute:key range:m.range];
+        [storage addAttributes:look range:m.range];
+        NSRange bars[] = { NSMakeRange(m.range.location, 2), NSMakeRange(NSMaxRange(value), 2) };
+        if (m.range.location == self.openedSecret.location) {
+            for (int i = 0; i < 2; i++) [storage addAttribute:NSForegroundColorAttributeName value:faint range:bars[i]];
+            continue;
+        }
+        // The ends are enough to tell keys apart. A short one would give too much away.
+        NSRange middle = value;
+        if (value.length >= 12) {
+            NSUInteger from = NSMaxRange([text rangeOfComposedCharacterSequencesForRange:NSMakeRange(value.location, 2)]);
+            NSUInteger to = [text rangeOfComposedCharacterSequenceAtIndex:NSMaxRange(value) - 3].location;
+            middle = NSMakeRange(from, to - from);
+        }
+        hide(bars[0]);
+        hide(bars[1]);
+        hide(middle);
+        NSString *dots = @"••••••";
+        [storage addAttributes:@{ kDots: dots, NSKernAttributeName: @([dots sizeWithAttributes:@{ NSFontAttributeName: base[NSFontAttributeName] }].width) }
+                         range:[text rangeOfComposedCharacterSequenceAtIndex:middle.location]];
+        [storage addAttribute:kHiding value:@(m.range.location) range:m.range];
+    }
     if (self.mixed) [self directLines:all];
     [storage endEditing];
     self.typingAttributes = base;
@@ -1170,6 +1218,7 @@ static BOOL has_picture(NSPasteboard *board) {
         NSNumber *across = @(NSWritingDirectionLeftToRight | NSWritingDirectionEmbedding);
         if (!code) {
             embed(kDue, @[across]);
+            embed(kSecret, @[@(NSWritingDirectionLeftToRight | NSWritingDirectionOverride)]);
             embed(@"`[^`\\n]+`", @[across]);
         } else if (has_rtl([text substringWithRange:line])) { // Only the words run the other way, not the marks between them.
             NSNumber *forced = @(NSWritingDirectionLeftToRight | NSWritingDirectionOverride);
@@ -1402,11 +1451,131 @@ static BOOL has_picture(NSPasteboard *board) {
     return line == self.revealed.location || NSLocationInRange(line, self.revealed);
 }
 
+#pragma mark - Secrets
+
+// In code, || usually means "or", so only what's certainly a key counts there.
+- (NSArray<NSTextCheckingResult *> *)secretsIn:(NSRange)range {
+    NSArray<NSTextCheckingResult *> *all = [regex(kSecret) matchesInString:self.string options:0 range:range];
+    if (!all.count) return all;
+    return [all filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(NSTextCheckingResult *m, NSDictionary *bindings) {
+        (void)bindings;
+        return [self codeAt:m.range.location].location == NSNotFound || surely_secret([self.string substringWithRange:[m rangeAtIndex:1]]);
+    }]];
+}
+
+// The secret with `at` between its bars, or touching them if `touching`.
+- (NSRange)secretAt:(NSUInteger)at touching:(BOOL)touching {
+    for (NSTextCheckingResult *m in [self secretsIn:[self lineAt:at marker:NULL]])
+        if (touching ? at >= m.range.location && at <= NSMaxRange(m.range) : at > m.range.location && at < NSMaxRange(m.range)) return m.range;
+    return NSMakeRange(NSNotFound, 0);
+}
+
+// The caret steps over what's hidden, and a selection takes in all of it or none.
+- (NSUInteger)step:(NSUInteger)to from:(NSUInteger)from {
+    NSRange secret = [self secretAt:to touching:NO];
+    if (secret.location == NSNotFound || secret.location == self.openedSecret.location) return to;
+    return to >= from && from < NSMaxRange(secret) ? NSMaxRange(secret) : secret.location;
+}
+
+- (void)showSecret:(NSRange)secret {
+    self.openedSecret = secret;
+    self.selectedRange = NSMakeRange(NSMaxRange(secret) - 2, 0);
+    [self restyleChanges];
+}
+
+- (void)hideSecret {
+    NSRange secret = self.openedSecret;
+    if (secret.location == NSNotFound) return;
+    self.openedSecret = NSMakeRange(NSNotFound, 0);
+    secret = [self secretAt:MIN(self.selectedRange.location, self.string.length) touching:NO];
+    if (secret.location != NSNotFound) self.selectedRange = NSMakeRange(NSMaxRange(secret), 0);
+    [self restyleChanges];
+}
+
+// Where the hidden secret under the pointer is.
+- (NSRange)secretUnder:(NSEvent *)event {
+    NSRange none = NSMakeRange(NSNotFound, 0);
+    if (self.string.length == 0) return none;
+    NSPoint point = [self convertPoint:event.locationInWindow fromView:nil];
+    point.x -= self.textContainerOrigin.x;
+    point.y -= self.textContainerOrigin.y;
+    NSUInteger at = [self.layoutManager characterIndexForGlyphAtIndex:[self.layoutManager glyphIndexForPoint:point inTextContainer:self.textContainer]];
+    if (at >= self.string.length) return none;
+    for (NSTextCheckingResult *m in [self secretsIn:[self lineAt:at marker:NULL]]) {
+        if (m.range.location == self.openedSecret.location) continue;
+        __block BOOL inside = NO;
+        NSRange glyphs = [self.layoutManager glyphRangeForCharacterRange:m.range actualCharacterRange:NULL];
+        [self.layoutManager enumerateEnclosingRectsForGlyphRange:glyphs withinSelectedGlyphRange:NSMakeRange(NSNotFound, 0) inTextContainer:self.textContainer
+                                                      usingBlock:^(NSRect box, BOOL *stop) { if (NSPointInRect(point, box)) inside = *stop = YES; }];
+        if (inside) return m.range;
+    }
+    return none;
+}
+
+// Puts bars around the selection, or the word at the caret, or takes them off.
+- (void)toggleSecret:(id)sender {
+    (void)sender;
+    NSRange range = self.selectedRange;
+    NSRange there = [self secretAt:range.location touching:YES];
+    if (there.location != NSNotFound && NSMaxRange(range) <= NSMaxRange(there)) {
+        self.openedSecret = NSMakeRange(NSNotFound, 0);
+        NSString *value = [self.string substringWithRange:NSMakeRange(there.location + 2, there.length - 4)];
+        [self replace:there with:value];
+        self.selectedRange = NSMakeRange(there.location, value.length);
+        return;
+    }
+    if (range.length == 0) { // Up to the spaces on either side.
+        NSRange line = [self lineAt:range.location marker:NULL];
+        NSCharacterSet *space = NSCharacterSet.whitespaceCharacterSet;
+        while (range.location > line.location && ![space characterIsMember:[self.string characterAtIndex:range.location - 1]]) { range.location--; range.length++; }
+        while (NSMaxRange(range) < NSMaxRange(line) && ![space characterIsMember:[self.string characterAtIndex:NSMaxRange(range)]]) range.length++;
+    }
+    NSString *text = [self.string substringWithRange:range], *hidden = barred(text);
+    if ([hidden isEqual:text] || [text containsString:@"\n"] || ([self inCode] && !surely_secret(text))) { NSBeep(); return; }
+    [self replace:range with:hidden];
+    self.selectedRange = NSMakeRange(range.location + hidden.length, 0);
+}
+
+// Deleting next to a hidden secret takes all of it. Part of it would leave the rest in plain sight.
+- (BOOL)deleteSecret:(BOOL)back {
+    NSRange caret = self.selectedRange;
+    if (caret.length) return NO;
+    NSRange secret = [self secretAt:caret.location touching:YES];
+    if (secret.location == NSNotFound || secret.location == self.openedSecret.location || caret.location != (back ? NSMaxRange(secret) : secret.location)) return NO;
+    [self breakUndoCoalescing];
+    [self replace:secret with:@""];
+    return YES;
+}
+- (void)deleteForward:(id)sender { if (![self deleteSecret:NO]) [super deleteForward:sender]; }
+// Selecting first keeps these from stopping halfway through one.
+- (void)erase:(SEL)select or:(void (^)(void))usual {
+    if (self.selectedRange.length || ![self secretsIn:[self.string lineRangeForRange:self.selectedRange]].count) { usual(); return; }
+    [NSApp sendAction:select to:self from:self];
+    if (self.selectedRange.length) [super deleteBackward:self];
+}
+- (void)deleteWordBackward:(id)sender { [self erase:@selector(moveWordLeftAndModifySelection:) or:^{ [super deleteWordBackward:sender]; }]; }
+- (void)deleteWordForward:(id)sender { [self erase:@selector(moveWordRightAndModifySelection:) or:^{ [super deleteWordForward:sender]; }]; }
+- (void)deleteToBeginningOfLine:(id)sender { [self erase:@selector(moveToBeginningOfLineAndModifySelection:) or:^{ [super deleteToBeginningOfLine:sender]; }]; }
+- (void)deleteToEndOfLine:(id)sender { [self erase:@selector(moveToEndOfLineAndModifySelection:) or:^{ [super deleteToEndOfLine:sender]; }]; }
+
+#pragma mark - Caret and keys
+
 // Moving to another line shows and hides heading marks. Waits for a drag to finish, so text
 // doesn't shift under the pointer.
 - (void)setSelectedRanges:(NSArray<NSValue *> *)ranges affinity:(NSSelectionAffinity)affinity stillSelecting:(BOOL)selecting {
+    if (self.textStorage.editedMask == 0 && ranges.count == 1 && NSMaxRange(ranges[0].rangeValue) <= self.string.length) {
+        NSRange to = ranges[0].rangeValue, from = self.selectedRange;
+        NSUInteger start = [self step:to.location from:from.location];
+        NSUInteger end = to.length ? [self step:NSMaxRange(to) from:NSMaxRange(from)] : start;
+        if (start != to.location || end != NSMaxRange(to)) ranges = @[[NSValue valueWithRange:NSMakeRange(start, MAX(end, start) - start)]];
+    }
     [super setSelectedRanges:ranges affinity:affinity stillSelecting:selecting];
     if (selecting || self.textStorage.editedMask != 0) return;
+    if (self.openedSecret.location != NSNotFound) {
+        NSRange secret = [self secretAt:self.selectedRange.location touching:NO];
+        if (secret.location == self.openedSecret.location && NSMaxRange(self.selectedRange) <= NSMaxRange(secret)) self.openedSecret = secret;
+        else [self hideSecret];
+    }
     if (!NSEqualRanges([self.string lineRangeForRange:self.selectedRange], self.revealed)
         || !NSEqualRanges([self linkAround:self.selectedRange], self.openedLink)) [self restyleChanges];
     [self updatePicker];
@@ -1529,6 +1698,7 @@ static BOOL has_picture(NSPasteboard *board) {
 - (void)insertLineBreak:(id)sender { [super insertNewline:sender]; }
 
 - (void)deleteBackward:(id)sender {
+    if ([self deleteSecret:YES]) return;
     NSTextCheckingResult *m = nil;
     NSRange caret = self.selectedRange;
     (void)[self lineAt:caret.location marker:&m];
@@ -2101,6 +2271,7 @@ static BOOL has_picture(NSPasteboard *board) {
 
 - (BOOL)resignFirstResponder {
     [self closePicker];
+    [self hideSecret];
     return [super resignFirstResponder];
 }
 
@@ -2203,10 +2374,25 @@ static BOOL has_picture(NSPasteboard *board) {
     NSUInteger at = [self checkboxAt:event];
     NSString *tag = [self tagAt:event];
     if (tag) { search_tag(tag); return; }
+    NSRange secret = [self secretUnder:event];
+    if (secret.location != NSNotFound && event.clickCount == 1 && !(event.modifierFlags & NSEventModifierFlagShift)) { [self clickSecret:secret from:event]; return; }
     if (at == NSNotFound) { [super mouseDown:event]; return; }
     NSRange caret = self.selectedRange;
     [self replace:NSMakeRange(at, 1) with:[self.string characterAtIndex:at] == L'☐' ? @"☑" : @"☐"];
     self.selectedRange = caret;
+}
+
+// A click shows it. A drag from it selects, as from any other text.
+- (void)clickSecret:(NSRange)secret from:(NSEvent *)down {
+    NSPoint start = down.locationInWindow;
+    NSEvent *event;
+    while ((event = [self.window nextEventMatchingMask:NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp]).type == NSEventTypeLeftMouseDragged) {
+        NSPoint now = event.locationInWindow;
+        if (fabs(now.x - start.x) < 3 && fabs(now.y - start.y) < 3) continue;
+        [super mouseDown:down];
+        return;
+    }
+    [self showSecret:secret];
 }
 
 - (void)mouseMoved:(NSEvent *)event {
@@ -2215,7 +2401,7 @@ static BOOL has_picture(NSPasteboard *board) {
     NSUInteger at = [self pictureUnder:event edge:&edge];
     [self holdPicture:at == NSNotFound ? nil : [self.textStorage attribute:kPictured atIndex:at effectiveRange:NULL]];
     if (edge) { [NSCursor.resizeLeftRightCursor set]; return; }
-    if ([self checkboxAt:event] != NSNotFound || [self tagAt:event]) [NSCursor.pointingHandCursor set];
+    if ([self checkboxAt:event] != NSNotFound || [self tagAt:event] || [self secretUnder:event].location != NSNotFound) [NSCursor.pointingHandCursor set];
 }
 
 - (void)keyDown:(NSEvent *)event {
@@ -2227,16 +2413,66 @@ static BOOL has_picture(NSPasteboard *board) {
 // The clipboard carries Markdown, so checklists paste cleanly into other apps.
 - (BOOL)writeSelectionToPasteboard:(NSPasteboard *)board type:(NSPasteboardType)type {
     if (![type isEqual:NSPasteboardTypeString]) return [super writeSelectionToPasteboard:board type:type];
-    return [board setString:to_markdown([self.string substringWithRange:self.selectedRange]) forType:type];
+    NSString *text = to_markdown([self.string substringWithRange:self.selectedRange]);
+    // Dragging within a note has to keep the bars.
+    if (![self secretsIn:self.selectedRange].count || [board.name isEqual:NSPasteboardNameDrag]) return [board setString:text forType:type];
+    [self copySecrets:text plain:[self plain:self.selectedRange] to:board];
+    return YES;
+}
+
+// The text in `range` as Markdown, without the bars around its secrets.
+- (NSString *)plain:(NSRange)range {
+    NSMutableString *text = [[self.string substringWithRange:range] mutableCopy];
+    for (NSTextCheckingResult *m in [self secretsIn:range].reverseObjectEnumerator)
+        [text replaceCharactersInRange:NSMakeRange(m.range.location - range.location, m.range.length) withString:[self.string substringWithRange:[m rangeAtIndex:1]]];
+    return to_markdown(text);
+}
+
+// Other apps get the real values. Clipboard histories are asked not to keep them.
+- (void)copySecrets:(NSString *)text plain:(NSString *)plain to:(NSPasteboard *)board {
+    [board addTypes:@[NSPasteboardTypeString, kOwnText, kConcealed] owner:nil];
+    [board setString:plain forType:NSPasteboardTypeString];
+    [board setString:text forType:kOwnText];
+    [board setString:@"" forType:kConcealed];
+}
+
+// Copies a secret without showing it.
+- (void)copySecret:(NSMenuItem *)item {
+    NSRange range = [item.representedObject rangeValue];
+    if (NSMaxRange(range) > self.string.length) return;
+    [NSPasteboard.generalPasteboard clearContents];
+    [self copySecrets:[self.string substringWithRange:range] plain:[self plain:range] to:NSPasteboard.generalPasteboard];
+}
+- (NSMenu *)menuForEvent:(NSEvent *)event {
+    NSRange secret = [self secretUnder:event];
+    if (secret.location == NSNotFound) return [super menuForEvent:event];
+    NSMenu *menu = [NSMenu new];
+    NSMenuItem *item = [menu addItemWithTitle:@"Copy Hidden Text" action:@selector(copySecret:) keyEquivalent:@""];
+    item.target = self;
+    item.representedObject = [NSValue valueWithRange:secret];
+    return menu;
+}
+
+// What's on the clipboard as it should go into the note, with its secrets hidden.
+- (NSString *)incoming:(NSPasteboard *)board {
+    NSString *own = [board stringForType:kOwnText];
+    if (own) return own;
+    NSString *text = [[board stringForType:NSPasteboardTypeString] stringByReplacingOccurrencesOfString:@"\r\n" withString:@"\n"];
+    if (!text || [self secretAt:self.selectedRange.location touching:NO].location != NSNotFound) return text; // Already between bars.
+    NSString *hidden = hide_secrets(text, [board availableTypeFromArray:@[kConcealed]] != nil, [self inCode]);
+    // Four bars in a row wouldn't read as two secrets.
+    NSUInteger at = self.selectedRange.location;
+    BOOL after = at > 0 && [self.string characterAtIndex:at - 1] == '|' && [hidden hasPrefix:@"||"];
+    return after ? [@" " stringByAppendingString:hidden] : hidden;
 }
 
 - (void)paste:(id)sender {
     (void)sender;
-    NSString *text = [NSPasteboard.generalPasteboard stringForType:NSPasteboardTypeString];
     if (![self inCode] && has_picture(NSPasteboard.generalPasteboard)) { [self pastePictures:NSPasteboard.generalPasteboard]; return; }
+    NSString *text = [self incoming:NSPasteboard.generalPasteboard];
     if (!text) { NSBeep(); return; }
     NSRange range = self.selectedRange;
-    if ([self inCode]) { [super insertText:[text stringByReplacingOccurrencesOfString:@"\r\n" withString:@"\n"] replacementRange:range]; return; }
+    if ([self inCode]) { [super insertText:text replacementRange:range]; return; }
     NSString *words = [self.string substringWithRange:range], *address = lone_link(text);
     // An address goes behind selected words, and a ticket's shows as its number.
     BOOL free = [self linkAround:range].location == NSNotFound;
@@ -2325,6 +2561,7 @@ static const struct { NSString *title, *action; NSInteger tag; BOOL separated; u
     { @"Quote", @"toggleQuote:", 0, NO, 0 },
     { @"Bold", @"toggleBold:", 0, NO, 0 },
     { @"Italic", @"toggleItalic:", 0, NO, 0 },
+    { @"Hide or Unhide Text", @"toggleSecret:", 0, NO, 0 },
     { @"Zoom In", @"zoomIn:", 0, YES, 0 },
     { @"Zoom Out", @"zoomOut:", 0, NO, 0 },
     { @"Actual Size", @"actualSize:", 0, NO, 0 },
@@ -2739,6 +2976,7 @@ static NSString *key_of(NSEvent *event) {
     editor.automaticQuoteSubstitutionEnabled = NO;
     editor.accessibilityLabel = @"Note";
     editor.dueStart = NSNotFound;
+    editor.openedSecret = NSMakeRange(NSNotFound, 0);
     editor.changed = NSMakeRange(NSNotFound, 0);
     storage.delegate = editor;
 
@@ -2868,6 +3106,7 @@ void ichor_notes_set_text(const uint8_t *bytes, size_t length) {
         [editor closePicker];
         [editor.undoManager removeAllActions];
         editor.mixed = editor.pictured = NO;
+        editor.openedSecret = NSMakeRange(NSNotFound, 0);
         editor.string = from_markdown(string_from(bytes, length));
         [editor restyleChanges];
         editor.selectedRange = NSMakeRange(editor.string.length, 0);
@@ -2927,6 +3166,7 @@ void ichor_notes_show(void) {
 // Also hands the keyboard back to the app the person was in.
 void ichor_notes_hide(void) {
     @autoreleasepool {
+        [g_notes.editor hideSecret];
         (void)blood_ui_hide_to_app(g_host, 0);
         [g_notes clearFocus];
     }

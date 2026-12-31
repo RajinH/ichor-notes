@@ -26,6 +26,7 @@ Everything Ichor does, and where it keeps your notes.
 | ⌘1, ⌘2, ⌘3 | Make the line a heading, or plain again |
 | ⌘4, or type `> ` | Make the line a quote, or plain again |
 | ⌘B, ⌘I | Bold, italic |
+| ⇧⌘H | Hide the selected text or the word at the caret, or stop hiding it |
 | ⌘+, ⌘−, ⌘0 | Zoom in, zoom out, back to 100% |
 | Esc | Leave focus mode, or hide the window |
 | ⌘W | Hide the window |
@@ -59,6 +60,18 @@ Put the caret on a picture's line to see its Markdown. Backspace from there, or 
 A line that starts with Hebrew, Arabic or another right-to-left script runs from the right, along with its checkbox, bullet, quote bar and picture. The first letter decides, so one note can mix both. Lines without letters follow the line above. Dates and code still read from left to right.
 
 In search, the matching letters of a right-to-left line aren't picked out in color.
+
+## Hidden text
+
+Paste an API key, password or recovery code, and only its first 2 and last 3 characters show: `sk••••••3f9`. Anything under 12 characters is all dots. It's hidden in titles and search too.
+
+- **Show it:** click it. It hides again when the caret leaves, you open another note, or the window hides.
+- **Copy it without showing it:** right-click it, or select it and press ⌘C. You get the real value, marked so that clipboard histories that follow the convention skip it.
+- **Hide or unhide anything:** ⇧⌘H, on the selected text or the word at the caret.
+
+Ichor recognizes keys from common services, `NAME=value` lines whose name says it's a secret, passwords in addresses, private keys, lists of recovery codes, 12 to 24 word wallet phrases, and long random strings. It also hides anything copied from a password manager that marks its copies as private. It can still miss one, such as a password on its own copied from a web page, so check after you paste. In code blocks, only keys it's sure of are hidden.
+
+**This hides text from people looking at your screen. It doesn't encrypt it.** In the database and in exports it's ordinary text between bars, `||like this||`, which you can also type. Keep real passwords in a password manager.
 
 ## Tags
 

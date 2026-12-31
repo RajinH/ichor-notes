@@ -390,7 +390,7 @@ priv fn search_notes(notes: Vec<Note>, query: str, today: str) -> Vec<Hit> {
 /// How well a note's title and first words match each term. Tags don't match titles.
 priv fn title_scores(note: Note, terms: Vec<Term>, today: str) -> Vec<Option<i64>> {
     let title = note_title(note.name, note.text, today)
-    let about = folded("$title ${first_words(note.text)}")
+    let about = folded("$title ${without_links(first_words(note.text))}")
     let scores: Vec<Option<i64>> = []
     for term in terms { scores.push(if term.tag { .None } else if fuzzy(about, term.letters) is .Some(m) { .Some(m.score) } else { .None }) }
     scores

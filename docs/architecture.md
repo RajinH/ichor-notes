@@ -28,6 +28,7 @@ Every action is a message. `handle` in `app.blood` reads the editor's text, `upd
 | `src/goals.blood` | Goals: reading, counting and logging them |
 | `src/keys.blood` | Commands, their keys and `settings.json` |
 | `src/host.blood`, `native/notes_host.m` | The native editor, Markdown styling, calendar, menus, focus mode and global keys |
+| `native/secrets.h` | Finds keys, passwords and recovery codes in pasted text |
 | `src/live.blood`, `native/live_loader.c`, `scripts/dev.py` | Live reload |
 | `resources/`, `scripts/icon.py` | What goes in the app bundle, and the icon |
 | `demo/` | Records the README's images |
@@ -41,6 +42,7 @@ A note's Markdown is the original. The `tasks` table is rebuilt from it on every
 ## Things that must match
 
 - `default_bindings` in `keys.blood` and `kActions` in `notes_host.m` list the same commands in the same order.
+- `kSecret` in `secrets.h` and `without_secrets` in `model.blood` read the same `||hidden||` text.
 - The `CMD_` ids in `host.blood` match the enum in `notes_host.m`.
 - The colors at the top of `view.blood` match `kLook` in `notes_host.m`.
 - The menu bar drop is `drop_icon` in `notes_host.m`. The app icon's pixels are in `scripts/icon.py`.

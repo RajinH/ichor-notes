@@ -45,6 +45,7 @@ priv fn default_bindings() -> Vec<Binding> {
         ("quote", "quote", "cmd+4"),
         ("bold", "bold", "cmd+b"),
         ("italic", "italic", "cmd+i"),
+        ("hide", "hide or unhide text", "shift+cmd+h"),
         ("bigger", "zoom in", "cmd+="),
         ("smaller", "zoom out", "cmd+-"),
         ("actual", "actual size", "cmd+0"),
